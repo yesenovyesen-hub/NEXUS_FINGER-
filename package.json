@@ -1,0 +1,27 @@
+{
+  "name": "nexus-2.0",
+  "version": "2.0.0",
+  "private": true,
+  "description": "NEXUS 2.0 — Swiss Terminal Omnichannel Workspace (Phase 1 & Phase 2)",
+  "scripts": {
+    "postinstall": "npm --prefix server ci && npm --prefix client ci",
+    "build:demo": "npm --prefix server run build && node scripts/generate-demo-seed.mjs && npm --prefix client run build -- --mode demo",
+    "deploy:demo": "npm run build:demo && wrangler pages deploy client/dist --project-name nexus-2-0 --branch main",
+    "dev": "concurrently -n API,WEB -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "test": "npm --prefix server run test && npm --prefix client run test",
+    "migrate": "npm --prefix server run migrate",
+    "start": "npm --prefix server run start"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "concurrently": "^9.1.2",
+    "wrangler": "^4.170.0"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

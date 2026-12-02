@@ -1,0 +1,197 @@
+export type Role = 'admin' | 'manager' | 'employee';
+export type OrgCategory = 'edu' | 'sales' | 'support' | 'other';
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  globalRole: Role;
+  avatarInitials: string;
+  organizationIds?: string[];
+}
+
+export interface OrgMember {
+  userId: string;
+  name: string;
+  email: string;
+  avatarInitials: string;
+  role: Role;
+}
+
+export interface Organization {
+  id: string;
+  slug: string;
+  name: string;
+  category: OrgCategory;
+  description: string;
+  phone: string;
+  archived: boolean;
+  myRole: Role;
+  unreadCount: number;
+  needReplyCount: number;
+  conversationCount: number;
+  members: OrgMember[];
+}
+
+export interface MediaAttachment {
+  id: string;
+  organizationId: string;
+  kind: 'image' | 'video' | 'document' | 'voice' | 'sticker';
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSeconds?: number | null;
+  url: string;
+  thumbnailUrl?: string | null;
+  createdAt: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  organizationId: string;
+  direction: 'in' | 'out' | 'sys';
+  systemType?: 'status' | 'transfer' | 'info';
+  senderUserId?: string | null;
+  senderName?: string | null;
+  text: string;
+  attachment?: MediaAttachment | null;
+  stickerId?: string | null;
+  stickerUrl?: string | null;
+  stickerAnimated?: boolean;
+  voice?: { durationSeconds: number; url?: string | null } | null;
+  forwarded?: boolean;
+  pinned?: boolean;
+  deliveryStatus?: 'local_simulated' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+  createdAt: string;
+  timeLabel: string;
+}
+
+export interface TransferRequest {
+  id: string;
+  conversationId: string;
+  organizationId: string;
+  fromUserId: string;
+  fromUserName: string;
+  toUserId: string;
+  toUserName: string;
+  status: 'pending' | 'accepted' | 'rejected' | 'expired';
+  createdAt: string;
+  expiresAt: number;
+  resolvedAt?: string | null;
+}
+
+export interface TransferAuditRecord {
+  id: string;
+  transferRequestId: string;
+  conversationId: string;
+  fromUserName: string;
+  toUserName: string;
+  outcome: 'requested' | 'accepted' | 'rejected' | 'expired';
+  timestamp: string;
+  details: string;
+}
+
+export interface Conversation {
+  id: string;
+  organizationId: string;
+  contactId: string;
+  name: string;
+  phone: string;
+  kind: string;
+  isGroup: boolean;
+  memberCount: number;
+  status: 'open' | 'done';
+  ownerUserId: string;
+  ownerName: string;
+  unreadCount: number;
+  tags: string[];
+  reminderDueAt: number | null;
+  reminderFired: boolean;
+  pinnedMessageId: string | null;
+  pinnedMessage?: Message | null;
+  pendingTransfer?: TransferRequest | null;
+  lastMessagePreview?: string;
+  lastActivityLabel: string;
+  updatedAt: string;
+}
+
+export interface CustomLabel {
+  id: string;
+  organizationId: string;
+  name: string;
+  color: 'neutral' | 'amber' | 'red' | 'emerald';
+}
+
+export interface QuickReply {
+  id: string;
+  organizationId: string;
+  text: string;
+}
+
+export interface EmojiPreferences {
+  userId: string;
+  recent: string[];
+  frequent: Record<string, number>;
+  favorites: string[];
+  skinTone: string;
+}
+
+export interface StickerPack {
+  id: string;
+  userId: string;
+  name: string;
+  author: string;
+  source: 'custom' | 'whatsapp_import' | 'builtin';
+}
+
+export interface Sticker {
+  id: string;
+  userId: string;
+  packId: string;
+  name: string;
+  mimeType: string;
+  isAnimated: boolean;
+  durationSeconds?: number | null;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  url: string;
+  emojis: string[];
+}
+
+export interface UserStickerState {
+  userId: string;
+  favoriteIds: string[];
+  recentIds: string[];
+}
+
+export interface BroadcastRecipient {
+  id: string;
+  conversationId: string;
+  contactName: string;
+  phone: string;
+  status: 'local_simulated' | 'queued' | 'sent' | 'delivered' | 'failed';
+  errorMessage?: string | null;
+}
+
+export interface Broadcast {
+  id: string;
+  organizationId: string;
+  createdByName: string;
+  text: string;
+  templateName?: string | null;
+  attachment?: MediaAttachment | null;
+  mode: 'live' | 'dev_simulated';
+  recipientCount: number;
+  recipients: BroadcastRecipient[];
+  createdAt: string;
+}
+
+export interface WhatsAppStatus {
+  mode: 'live' | 'dev_simulated';
+  configured: boolean;
+  apiVersion: string;
+  missingRequirements: string[];
+}

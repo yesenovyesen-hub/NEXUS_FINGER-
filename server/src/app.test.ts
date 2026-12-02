@@ -1,0 +1,293 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import request from 'supertest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { zipSync } from 'fflate';
+import { createNexusApp } from './app.js';
+import { NexusStore } from './db/store.js';
+import { RealtimeHub } from './realtime/wsHub.js';
+import { LocalStorageAdapter } from './storage/mediaStorage.js';
+
+function makeSyntheticMp4WithDuration(durationSeconds: number): Buffer {
+  // Minimal MP4 box containing an `mvhd` version 0 atom with timescale = 1000
+  const buf = Buffer.alloc(64);
+  buf.write('ftypisom', 4, 'ascii');
+  buf.write('mvhd', 20, 'ascii');
+  buf[24] = 0; // version 0
+  buf.writeUInt32BE(1000, 36); // timescale = 1000
+  buf.writeUInt32BE(Math.round(durationSeconds * 1000), 40); // duration
+  return buf;
+}
+
+function makeMinimalValidWebp(): Buffer {
+  // Minimal RIFF...WEBP header buffer
+  const buf = Buffer.alloc(32);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(24, 4);
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8 ', 12, 'ascii');
+  return buf;
+}
+
+describe('NEXUS 2.0 Backend API', () => {
+  let tmpDir: string;
+  let adminToken: string;
+  let valeriyaToken: string;
+  let danaToken: string;
+  let ctx: ReturnType<typeof createNexusApp>;
+
+  beforeEach(async () => {
+    process.env.NODE_ENV = 'test';
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-test-'));
+    const store = new NexusStore(path.join(tmpDir, 'db.json'));
+    const hub = new RealtimeHub(store);
+    const storage = new LocalStorageAdapter(path.join(tmpDir, 'uploads'));
+    ctx = createNexusApp({ store, hub, storage });
+
+    const loginAdmin = await request(ctx.app).post('/api/auth/login').send({ userId: 'u_admin' });
+    adminToken = loginAdmin.body.token;
+    const loginVal = await request(ctx.app).post('/api/auth/login').send({ userId: 'u_valeriya' });
+    valeriyaToken = loginVal.body.token;
+    const loginDana = await request(ctx.app).post('/api/auth/login').send({ userId: 'u_dana' });
+    danaToken = loginDana.body.token;
+  });
+
+  afterEach(() => {
+    ctx.transfers.dispose();
+    ctx.hub.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('blocks message sending in completed conversations and restores after reopen or incoming message', async () => {
+    // conv_4 is seeded as done
+    const blocked = await request(ctx.app)
+      .post('/api/conversations/conv_4/messages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Попытка отправить в завершённый диалог' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe('CONVERSATION_COMPLETED');
+
+    // Reopen restores sending
+    const reopened = await request(ctx.app)
+      .post('/api/conversations/conv_4/reopen')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.conversation.status).toBe('open');
+
+    const sent = await request(ctx.app)
+      .post('/api/conversations/conv_4/messages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Диалог снова открыт' });
+    expect(sent.status).toBe(201);
+
+    // Complete again and verify incoming message auto-reopens
+    await request(ctx.app).post('/api/conversations/conv_4/complete').set('Authorization', `Bearer ${adminToken}`);
+    const inc = await request(ctx.app)
+      .post('/api/conversations/conv_4/incoming')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Есть ещё один вопрос' });
+    expect(inc.status).toBe(201);
+    expect(inc.body.reopened).toBe(true);
+    expect(inc.body.conversation.status).toBe('open');
+  });
+
+  it('enforces single visible transfer notification, conflict prevention, rejection, and server-side expiration', async () => {
+    // 1. Transfer conv_2 (currently owned by Валерия with 1 seeded transfer notification) to Аблай
+    const req1 = await request(ctx.app)
+      .post('/api/conversations/conv_2/transfer')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ toUserId: 'u_ablay', timeoutMs: 5000 });
+    expect(req1.status).toBe(201);
+
+    // Simultaneous conflicting transfer must be blocked
+    const conflict = await request(ctx.app)
+      .post('/api/conversations/conv_2/transfer')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ toUserId: 'u_erasyl', timeoutMs: 5000 });
+    expect(conflict.status).toBe(409);
+
+    // Owner must NOT have changed before acceptance
+    const beforeAccept = await request(ctx.app)
+      .get('/api/conversations/conv_2/messages')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(beforeAccept.body.conversation.ownerUserId).toBe('u_valeriya');
+
+    // Accept transfer (by admin override or target)
+    const loginAblay = await request(ctx.app).post('/api/auth/login').send({ userId: 'u_ablay' });
+    const accepted = await request(ctx.app)
+      .post(`/api/transfers/${req1.body.transfer.id}/accept`)
+      .set('Authorization', `Bearer ${loginAblay.body.token}`);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.conversation.ownerUserId).toBe('u_ablay');
+
+    // Only ONE visible transfer notification must exist in timeline, while audit keeps full history
+    const afterAccept = await request(ctx.app)
+      .get('/api/conversations/conv_2/messages')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const transferNotifs = afterAccept.body.messages.filter(
+      (m: { direction: string; systemType?: string }) => m.direction === 'sys' && m.systemType === 'transfer'
+    );
+    expect(transferNotifs).toHaveLength(1);
+    expect(transferNotifs[0].text).toContain('Аблай');
+    expect(afterAccept.body.transferAudit.length).toBeGreaterThanOrEqual(3);
+
+    // 2. Reject transfer preserves owner
+    const req2 = await request(ctx.app)
+      .post('/api/conversations/conv_2/transfer')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ toUserId: 'u_valeriya', timeoutMs: 5000 });
+    const rejected = await request(ctx.app)
+      .post(`/api/transfers/${req2.body.transfer.id}/reject`)
+      .set('Authorization', `Bearer ${valeriyaToken}`);
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.conversation.ownerUserId).toBe('u_ablay');
+
+    // 3. Server-side expiration preserves owner
+    const req3 = await request(ctx.app)
+      .post('/api/conversations/conv_2/transfer')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ toUserId: 'u_valeriya', timeoutMs: 500 });
+    await new Promise((r) => setTimeout(r, 650));
+    const expiredAccept = await request(ctx.app)
+      .post(`/api/transfers/${req3.body.transfer.id}/accept`)
+      .set('Authorization', `Bearer ${valeriyaToken}`);
+    expect(expiredAccept.status).toBe(409);
+    const afterExpire = await request(ctx.app)
+      .get('/api/conversations/conv_2/messages')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(afterExpire.body.conversation.ownerUserId).toBe('u_ablay');
+  });
+
+  it('enforces 20-second video duration limit and supports range playback & pinning', async () => {
+    // Reject 25s video
+    const tooLong = makeSyntheticMp4WithDuration(25);
+    const rejected = await request(ctx.app)
+      .post('/api/organizations/org_college/media')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('file', tooLong, { filename: 'long.mp4', contentType: 'video/mp4' });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.code).toBe('VIDEO_DURATION_EXCEEDED');
+
+    // Accept 12s video
+    const validVid = makeSyntheticMp4WithDuration(12);
+    const uploaded = await request(ctx.app)
+      .post('/api/organizations/org_college/media')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('file', validVid, { filename: 'clip.mp4', contentType: 'video/mp4' });
+    expect(uploaded.status).toBe(201);
+    expect(uploaded.body.attachment.kind).toBe('video');
+    expect(uploaded.body.attachment.durationSeconds).toBe(12);
+
+    // Range request for seeking
+    const rangeRes = await request(ctx.app)
+      .get(`/api/media/${uploaded.body.attachment.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Range', 'bytes=0-15');
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers['content-range']).toBe(`bytes 0-15/${validVid.length}`);
+
+    // Send & pin video message
+    const sent = await request(ctx.app)
+      .post('/api/conversations/conv_1/messages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Инструкция', attachmentId: uploaded.body.attachment.id });
+    expect(sent.status).toBe(201);
+
+    const pinned = await request(ctx.app)
+      .post('/api/conversations/conv_1/pin')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ messageId: sent.body.message.id });
+    expect(pinned.status).toBe(200);
+    expect(pinned.body.pinnedMessageId).toBe(sent.body.message.id);
+  });
+
+  it('enforces RBAC for organizations and blocks unauthorized cross-organization access', async () => {
+    // Dana is NOT a member of org_sales
+    const crossOrg = await request(ctx.app)
+      .get('/api/organizations/org_sales/conversations')
+      .set('Authorization', `Bearer ${danaToken}`);
+    expect(crossOrg.status).toBe(403);
+
+    const crossConv = await request(ctx.app)
+      .get('/api/conversations/conv_31/messages')
+      .set('Authorization', `Bearer ${danaToken}`);
+    expect(crossConv.status).toBe(403);
+
+    // Employee Dana cannot create or archive organization
+    const createDenied = await request(ctx.app)
+      .post('/api/organizations')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .send({ name: 'Неразрешённая' });
+    expect(createDenied.status).toBe(403);
+
+    // Admin creates, renames, and archives organization safely
+    const created = await request(ctx.app)
+      .post('/api/organizations')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Филиал Алматы', category: 'edu', description: 'Тестовый филиал' });
+    expect(created.status).toBe(201);
+
+    const orgId = created.body.organization.id;
+    const renamed = await request(ctx.app)
+      .patch(`/api/organizations/${orgId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Алматы Кампус' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.organization.name).toBe('Алматы Кампус');
+
+    const archived = await request(ctx.app)
+      .delete(`/api/organizations/${orgId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(archived.status).toBe(200);
+    expect(archived.body.organization.archived).toBe(true);
+  });
+
+  it('requires explicit confirmation for broadcasts and supports WhatsApp WebP/ZIP sticker import & favorites', async () => {
+    // Broadcast without confirmation must fail
+    const unconfirmed = await request(ctx.app)
+      .post('/api/organizations/org_college/broadcasts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Напоминание', recipientConversationIds: ['conv_1'], confirmed: false, policyAccepted: true });
+    expect(unconfirmed.status).toBe(400);
+
+    // Confirmed broadcast succeeds in dev_simulated mode
+    const confirmed = await request(ctx.app)
+      .post('/api/organizations/org_college/broadcasts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        text: 'Напоминание о родительском собрании в пятницу.',
+        recipientConversationIds: ['conv_1', 'conv_3'],
+        confirmed: true,
+        policyAccepted: true,
+      });
+    expect(confirmed.status).toBe(201);
+    expect(confirmed.body.broadcast.mode).toBe('dev_simulated');
+    expect(confirmed.body.broadcast.recipientCount).toBe(2);
+
+    // Import WhatsApp .wastickers / .zip archive with valid WebP
+    const archiveBytes = Buffer.from(zipSync({ 'hello.webp': new Uint8Array(makeMinimalValidWebp()), 'ignore.txt': new Uint8Array([1, 2]) }));
+    const imported = await request(ctx.app)
+      .post('/api/stickers/import-whatsapp')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('packName', 'Тест WA Пак')
+      .attach('files', archiveBytes, { filename: 'pack.wastickers', contentType: 'application/zip' });
+    expect(imported.status).toBe(201);
+    expect(imported.body.imported).toHaveLength(1);
+
+    const stickerId = imported.body.imported[0].id;
+    const fav = await request(ctx.app)
+      .post(`/api/stickers/${stickerId}/favorite`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(fav.status).toBe(200);
+    expect(fav.body.isFavorite).toBe(true);
+
+    // Theme persistence
+    const pref = await request(ctx.app)
+      .patch('/api/preferences')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ theme: 'dark' });
+    expect(pref.status).toBe(200);
+    expect(pref.body.preferences.theme).toBe('dark');
+  });
+});

@@ -1,0 +1,8 @@
+name = "nexus-2-0"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "client/dist"
+
+[vars]
+# Public deployment: npm run build:demo. No external API or WebSocket needed.
+# Local full-stack: npm run build, with the existing Node server.
+NODE_VERSION = "22.16.0"

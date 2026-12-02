@@ -1,0 +1,2385 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArrowLeft,
+  ArrowRightLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  Film,
+  Forward,
+  History,
+  Megaphone,
+  MessageSquare,
+  MoreHorizontal,
+  Paperclip,
+  Pin,
+  PinOff,
+  Play,
+  Pause,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Smile,
+  UserCheck,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import { api, connectRealtime, getStoredToken, resolveAssetUrl, setStoredToken } from './api/client';
+import { PublicDemoNotice } from './components/PublicDemoNotice';
+import { BroadcastWorkspace } from './components/BroadcastWorkspace';
+import { EmojiStickerPicker } from './components/EmojiStickerPicker';
+import { HelpAboutPage } from './components/HelpAboutPage';
+import { OrgSelector } from './components/OrgSelector';
+import { SettingsMenu } from './components/SettingsMenu';
+import { StickerCreatorModal } from './components/StickerCreatorModal';
+import { VideoMessagePlayer } from './components/VideoMessagePlayer';
+import { WhatsAppStickerImportModal } from './components/WhatsAppStickerImportModal';
+import { formatDurationShort, inspectVideoFile } from './utils/mediaValidation';
+import type {
+  Broadcast,
+  Conversation,
+  CustomLabel,
+  EmojiPreferences,
+  MediaAttachment,
+  Message,
+  OrgCategory,
+  OrgMember,
+  Organization,
+  QuickReply,
+  Sticker,
+  StickerPack,
+  ThemePreference,
+  TransferAuditRecord,
+  TransferRequest,
+  User,
+  UserStickerState,
+  WhatsAppStatus,
+} from './types';
+
+type ListTab = 'all' | 'need' | 'mine' | 'groups';
+type WorkspaceSection = 'dialogs' | 'broadcasts';
+
+interface ToastItem {
+  id: string;
+  text: string;
+  tone: 'info' | 'error' | 'amber' | 'success';
+  conversationId?: string;
+}
+
+const DEFAULT_EMOJI_PREFS: EmojiPreferences = {
+  userId: '',
+  recent: ['👍', '✅', '🙏', '😊', '🔥'],
+  frequent: { '👍': 5, '✅': 4, '🙏': 3 },
+  favorites: ['✅', '👍', '🙏'],
+  skinTone: '',
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: 'Администратор',
+  manager: 'Менеджер',
+  employee: 'Сотрудник',
+};
+
+function applyThemeToDom(pref: ThemePreference) {
+  const root = document.documentElement;
+  if (pref === 'system') {
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
+  } else {
+    root.setAttribute('data-theme', pref);
+  }
+}
+
+function getInitials(name: string): string {
+  const clean = name.replace(/^Группа:\s*/i, '').trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return clean.slice(0, 2).toUpperCase() || 'NX';
+}
+
+function formatDueChip(dueAt: number | null, nowMs: number): { text: string; overdue: boolean } | null {
+  if (!dueAt) return null;
+  const diffMin = Math.ceil((dueAt - nowMs) / 60_000);
+  if (diffMin > 0) return { text: `Ответить через ${diffMin} мин`, overdue: false };
+  return { text: `Просрочено ${Math.max(1, -diffMin)} мин`, overdue: true };
+}
+
+export function App() {
+  // Auth & User State
+  const [user, setUser] = useState<User | null>(null);
+  const [demoUsers, setDemoUsers] = useState<User[]>([]);
+  const [authReady, setAuthReady] = useState(false);
+  const [bootError, setBootError] = useState('');
+  const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppStatus | null>(null);
+
+  // Theme
+  const [theme, setTheme] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem('nexus_2_theme') as ThemePreference | null;
+      return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+    } catch {
+      return 'system';
+    }
+  });
+
+  // Workspace Data
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [activeOrgId, setActiveOrgId] = useState<string>('');
+  const [section, setSection] = useState<WorkspaceSection>('dialogs');
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [labels, setLabels] = useState<CustomLabel[]>([]);
+  const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
+  const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
+  const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
+
+  // Active Conversation
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [pendingTransfer, setPendingTransfer] = useState<TransferRequest | null>(null);
+  const [transferAudit, setTransferAudit] = useState<TransferAuditRecord[]>([]);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+
+  // Filters & UI Popovers
+  const [activePage, setActivePage] = useState<'workspace' | 'help'>(() =>
+    typeof window !== 'undefined' && window.location.pathname === '/help' ? 'help' : 'workspace'
+  );
+  const [tab, setTab] = useState<ListTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [openPop, setOpenPop] = useState<null | 'picker' | 'quick' | 'actions' | 'new'>(null);
+
+  // Composer State
+  const [draft, setDraft] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<MediaAttachment | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [sendingMsg, setSendingMsg] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Emoji & Stickers
+  const [emojiPrefs, setEmojiPrefs] = useState<EmojiPreferences>(DEFAULT_EMOJI_PREFS);
+  const [stickerPacks, setStickerPacks] = useState<StickerPack[]>([]);
+  const [stickers, setStickers] = useState<Sticker[]>([]);
+  const [stickerState, setStickerState] = useState<UserStickerState>({ userId: '', favoriteIds: [], recentIds: [] });
+  const [whatsappImportNote, setWhatsappImportNote] = useState('');
+
+  // Voice playback state (messageId -> { playing, progress })
+  const [voiceState, setVoiceState] = useState<Record<string, { playing: boolean; pos: number }>>({});
+
+  // Clock tick for SLA reminders & authoritative 15-second transfer countdown
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  // Modals & Toasts
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [modal, setModal] = useState<
+    | null
+    | { type: 'org_create' }
+    | { type: 'org_edit'; org: Organization }
+    | { type: 'org_archive'; org: Organization }
+    | { type: 'new_contact' }
+    | { type: 'new_group' }
+    | { type: 'rename_contact' }
+    | { type: 'edit_phone' }
+    | { type: 'custom_kind' }
+    | { type: 'incoming_sim' }
+    | { type: 'quick_replies' }
+    | { type: 'forward'; message: Message }
+    | { type: 'transfer_audit' }
+    | { type: 'create_sticker' }
+    | { type: 'import_wa_stickers' }
+    | { type: 'switch_user' }
+  >(null);
+
+  const pushToast = useCallback((text: string, tone: ToastItem['tone'] = 'info', conversationId?: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone, conversationId }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 6000);
+  }, []);
+
+  // Apply theme & listen to OS theme changes when set to 'system'
+  useEffect(() => {
+    applyThemeToDom(theme);
+    try {
+      localStorage.setItem('nexus_2_theme', theme);
+    } catch {
+      // ignore
+    }
+    if (theme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyThemeToDom('system');
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [theme]);
+
+  // Sync browser back/forward navigation with About & Help page (/help)
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePage(window.location.pathname === '/help' ? 'help' : 'workspace');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openHelpPage = useCallback(() => {
+    setOpenPop(null);
+    setActivePage('help');
+    if (window.location.pathname !== '/help') {
+      window.history.pushState({ page: 'help' }, '', '/help');
+    }
+  }, []);
+
+  const closeHelpPage = useCallback(() => {
+    setActivePage('workspace');
+    if (window.location.pathname === '/help') {
+      window.history.pushState({ page: 'workspace' }, '', '/');
+    }
+  }, []);
+
+  // 1-second timer for transfer countdowns & voice demo player
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Load stickers for authenticated user
+  const loadStickers = useCallback(async () => {
+    try {
+      const data = await api.getStickers();
+      setStickerPacks(data.packs);
+      setStickers(data.stickers);
+      setStickerState(data.userState);
+      setWhatsappImportNote(data.whatsappImportNote);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  // Load organizations
+  const loadOrganizations = useCallback(async (preferredOrgId?: string) => {
+    const res = await api.getOrganizations();
+    setOrganizations(res.organizations);
+    setActiveOrgId((prev) => {
+      if (preferredOrgId && res.organizations.some((o) => o.id === preferredOrgId)) return preferredOrgId;
+      if (prev && res.organizations.some((o) => o.id === prev)) return prev;
+      return res.organizations[0]?.id || '';
+    });
+  }, []);
+
+  // Load org workspace
+  const loadOrgWorkspace = useCallback(async (orgId: string) => {
+    if (!orgId) return;
+    try {
+      const [ws, bc] = await Promise.all([api.getOrgWorkspace(orgId), api.getBroadcasts(orgId)]);
+      setConversations(ws.conversations);
+      setLabels(ws.labels);
+      setQuickReplies(ws.quickReplies);
+      setOrgMembers(ws.members);
+      setBroadcasts(bc.broadcasts);
+      setWhatsappStatus(bc.whatsapp);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка загрузки организации.', 'error');
+    }
+  }, [pushToast]);
+
+  // Load conversation messages
+  const loadConversationMessages = useCallback(async (convId: string, markRead = true) => {
+    try {
+      const res = await api.getMessages(convId, markRead);
+      setMessages(res.messages);
+      setPendingTransfer(res.pendingTransfer);
+      setTransferAudit(res.transferAudit);
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, ...res.conversation, pendingTransfer: res.pendingTransfer } : c))
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка загрузки сообщений.', 'error');
+    }
+  }, [pushToast]);
+
+  // Bootstrap authentication (auto-sign into demo Admin on fresh local launch)
+  const bootstrapSession = useCallback(
+    async (explicitUserId?: string) => {
+      setBootError('');
+      try {
+        const usersRes = await api.getDemoUsers();
+        setDemoUsers(usersRes.users);
+
+        let token = getStoredToken();
+        if (explicitUserId || !token) {
+          const loginRes = await api.login({ userId: explicitUserId || 'u_admin' });
+          token = loginRes.token;
+          setStoredToken(token);
+          setUser(loginRes.user);
+          setTheme(loginRes.preferences.theme);
+          setWhatsappStatus(loginRes.whatsapp);
+        }
+
+        const me = await api.me();
+        setUser(me.user);
+        setTheme(me.preferences.theme);
+        setEmojiPrefs(me.emojiPreferences);
+        setWhatsappStatus(me.whatsapp);
+
+        await Promise.all([loadOrganizations(), loadStickers()]);
+        setAuthReady(true);
+      } catch (err) {
+        // Retry with fresh demo login if stale token
+        if (!explicitUserId && getStoredToken()) {
+          setStoredToken(null);
+          try {
+            const loginRes = await api.login({ userId: 'u_admin' });
+            setStoredToken(loginRes.token);
+            const me = await api.me();
+            setUser(me.user);
+            setTheme(me.preferences.theme);
+            setEmojiPrefs(me.emojiPreferences);
+            setWhatsappStatus(me.whatsapp);
+            await Promise.all([loadOrganizations(), loadStickers()]);
+            setAuthReady(true);
+            return;
+          } catch (inner) {
+            setBootError(inner instanceof Error ? inner.message : 'Сервер NEXUS недоступен.');
+          }
+        } else {
+          setBootError(err instanceof Error ? err.message : 'Сервер NEXUS недоступен.');
+        }
+        setAuthReady(true);
+      }
+    },
+    [loadOrganizations, loadStickers]
+  );
+
+  useEffect(() => {
+    void bootstrapSession();
+  }, [bootstrapSession]);
+
+  // Reload org data when activeOrgId changes
+  useEffect(() => {
+    if (!authReady || !user || !activeOrgId) return;
+    setActiveConvId(null);
+    setMessages([]);
+    setPendingTransfer(null);
+    setPendingAttachment(null);
+    setDraft('');
+    setOpenPop(null);
+    void loadOrgWorkspace(activeOrgId);
+  }, [authReady, user, activeOrgId, loadOrgWorkspace]);
+
+  // Load messages when activeConvId changes
+  useEffect(() => {
+    if (!activeConvId) return;
+    setPendingAttachment(null);
+    setOpenPop(null);
+    void loadConversationMessages(activeConvId, true);
+  }, [activeConvId, loadConversationMessages]);
+
+  // Real-time WebSocket subscription
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!authReady || !user || !token) return;
+
+    const disconnect = connectRealtime(token, (ev) => {
+      if (ev.type === 'organization:updated') {
+        void loadOrganizations();
+        return;
+      }
+      if (ev.organizationId && ev.organizationId === activeOrgId) {
+        void loadOrgWorkspace(activeOrgId);
+        void loadOrganizations(activeOrgId);
+      }
+      const payload = ev.payload as {
+        conversationId?: string;
+        conversation?: Conversation;
+        transfer?: TransferRequest;
+      };
+      const targetConvId = payload?.conversationId || payload?.conversation?.id || payload?.transfer?.conversationId;
+      if (targetConvId && targetConvId === activeConvId) {
+        void loadConversationMessages(activeConvId, false);
+      }
+      if (ev.type === 'transfer:expired' && payload?.transfer) {
+        pushToast(`Время подтверждения передачи (${payload.transfer.toUserName}) истекло. Прежний ответственный сохранён.`, 'amber');
+      }
+      if (ev.type === 'transfer:rejected' && payload?.transfer) {
+        pushToast(`Передача сотруднику ${payload.transfer.toUserName} отклонена. Прежний ответственный сохранён.`, 'amber');
+      }
+    });
+
+    return disconnect;
+  }, [authReady, user, activeOrgId, activeConvId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, pushToast]);
+
+  // Auto-refresh pending transfer right after server deadline passes
+  useEffect(() => {
+    if (!pendingTransfer || pendingTransfer.status !== 'pending') return;
+    const msLeft = pendingTransfer.expiresAt - Date.now();
+    if (msLeft <= 0) {
+      if (activeConvId) void loadConversationMessages(activeConvId, false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (activeConvId) void loadConversationMessages(activeConvId, false);
+    }, msLeft + 250);
+    return () => window.clearTimeout(timer);
+  }, [pendingTransfer, activeConvId, loadConversationMessages]);
+
+  // Scroll to bottom when new messages arrive
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, activeConvId]);
+
+  // Close popovers on outside click / Escape
+  useEffect(() => {
+    if (!openPop) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPop(null);
+    };
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest('[data-pop-root="true"]')) {
+        setOpenPop(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onClick);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onClick);
+    };
+  }, [openPop]);
+
+  // Simulated voice playback tick
+  useEffect(() => {
+    const activeIds = Object.entries(voiceState)
+      .filter(([, s]) => s.playing)
+      .map(([id]) => id);
+    if (!activeIds.length) return;
+    const timer = window.setInterval(() => {
+      setVoiceState((prev) => {
+        const next = { ...prev };
+        for (const id of activeIds) {
+          const msg = messages.find((m) => m.id === id);
+          const dur = msg?.voice?.durationSeconds || 30;
+          const cur = next[id];
+          if (!cur) continue;
+          const pos = Math.min(dur, cur.pos + 0.25);
+          next[id] = { pos: pos >= dur ? 0 : pos, playing: pos < dur };
+        }
+        return next;
+      });
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [voiceState, messages]);
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === activeConvId) || null,
+    [conversations, activeConvId]
+  );
+
+  const pinnedMessage = useMemo(() => {
+    if (!activeConv?.pinnedMessageId) return null;
+    return messages.find((m) => m.id === activeConv.pinnedMessageId) || activeConv.pinnedMessage || null;
+  }, [activeConv, messages]);
+
+  const conversationMedia = useMemo(
+    () => messages.map((m) => m.attachment).filter((a): a is MediaAttachment => Boolean(a)),
+    [messages]
+  );
+
+  const needsReply = useCallback(
+    (c: Conversation) =>
+      c.status === 'open' && (c.tags.includes('Ответить') || Boolean(c.reminderDueAt) || (c.unreadCount > 0 && !c.isGroup)),
+    []
+  );
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return conversations.filter((c) => {
+      if (tab === 'need' && !needsReply(c)) return false;
+      if (tab === 'mine' && c.ownerUserId !== user?.id) return false;
+      if (tab === 'groups' && !c.isGroup) return false;
+      if (q && !(c.name + ' ' + c.phone + ' ' + (c.lastMessagePreview || '') + ' ' + c.tags.join(' ')).toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [conversations, tab, searchQuery, needsReply, user?.id]);
+
+  const summaryCounts = useMemo(() => {
+    const needCount = conversations.filter(needsReply).length;
+    const overdueCount = conversations.filter((c) => c.status === 'open' && c.reminderDueAt && c.reminderDueAt < nowTick).length;
+    return { needCount, overdueCount };
+  }, [conversations, needsReply, nowTick]);
+
+  // ===========================================================================
+  // Handlers
+  // ===========================================================================
+  const handleChangeTheme = async (next: ThemePreference) => {
+    setTheme(next);
+    try {
+      await api.updatePreferences(next);
+    } catch {
+      // kept in localStorage
+    }
+  };
+
+  const handleInsertEmoji = (emoji: string) => {
+    const ta = textareaRef.current;
+    if (ta) {
+      const start = ta.selectionStart ?? draft.length;
+      const end = ta.selectionEnd ?? draft.length;
+      const nextText = draft.slice(0, start) + emoji + draft.slice(end);
+      setDraft(nextText);
+      window.requestAnimationFrame(() => {
+        ta.focus();
+        const pos = start + emoji.length;
+        ta.setSelectionRange(pos, pos);
+      });
+    } else {
+      setDraft((prev) => prev + emoji);
+    }
+
+    // Persist recent & frequent emojis per authenticated user
+    const nextRecent = [emoji, ...emojiPrefs.recent.filter((e) => e !== emoji)].slice(0, 32);
+    const nextFreq = { ...emojiPrefs.frequent, [emoji]: (emojiPrefs.frequent[emoji] || 0) + 1 };
+    const updated = { ...emojiPrefs, recent: nextRecent, frequent: nextFreq };
+    setEmojiPrefs(updated);
+    void api.saveEmojiPreferences({ recent: nextRecent, frequent: nextFreq }).catch(() => {});
+  };
+
+  const handleToggleFavoriteEmoji = (emoji: string) => {
+    const exists = emojiPrefs.favorites.includes(emoji);
+    const nextFavs = exists ? emojiPrefs.favorites.filter((e) => e !== emoji) : [emoji, ...emojiPrefs.favorites].slice(0, 32);
+    setEmojiPrefs((p) => ({ ...p, favorites: nextFavs }));
+    void api.saveEmojiPreferences({ favorites: nextFavs }).catch(() => {});
+  };
+
+  const handleChangeSkinTone = (tone: string) => {
+    setEmojiPrefs((p) => ({ ...p, skinTone: tone }));
+    void api.saveEmojiPreferences({ skinTone: tone }).catch(() => {});
+  };
+
+  const handleUploadAttachment = async (file: File): Promise<MediaAttachment | null> => {
+    if (!activeOrgId) return null;
+    setUploadingMedia(true);
+    try {
+      let extra: { durationSeconds?: number; thumbnailDataUrl?: string } | undefined;
+      if (file.type.startsWith('video/')) {
+        const inspected = await inspectVideoFile(file);
+        extra = {
+          durationSeconds: inspected.durationSeconds,
+          thumbnailDataUrl: inspected.thumbnailDataUrl || undefined,
+        };
+      }
+      const res = await api.uploadMedia(activeOrgId, file, extra);
+      return res.attachment;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка загрузки файла.', 'error');
+      return null;
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!activeConv || activeConv.status === 'done' || sendingMsg) return;
+    const text = draft.trim();
+    if (!text && !pendingAttachment) return;
+
+    setSendingMsg(true);
+    try {
+      const res = await api.sendMessage(activeConv.id, {
+        text,
+        attachmentId: pendingAttachment?.id || null,
+      });
+      setMessages((prev) => [...prev, res.message]);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setDraft('');
+      setPendingAttachment(null);
+      setOpenPop(null);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.focus();
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Не удалось отправить сообщение.', 'error');
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  const handleSendSticker = async (sticker: Sticker) => {
+    if (!activeConv || activeConv.status === 'done') return;
+    try {
+      const res = await api.sendMessage(activeConv.id, { stickerId: sticker.id });
+      setMessages((prev) => [...prev, res.message]);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setOpenPop(null);
+      void loadStickers();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Не удалось отправить стикер.', 'error');
+    }
+  };
+
+  const handleCompleteConversation = async () => {
+    if (!activeConv) return;
+    try {
+      const res = await api.completeConversation(activeConv.id);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setMessages((prev) => [...prev, res.message]);
+      setDraft('');
+      setPendingAttachment(null);
+      setOpenPop(null);
+      pushToast('Диалог завершён.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка завершения диалога.', 'error');
+    }
+  };
+
+  const handleReopenConversation = async () => {
+    if (!activeConv) return;
+    try {
+      const res = await api.reopenConversation(activeConv.id);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      pushToast('Диалог открыт снова.', 'success');
+      window.setTimeout(() => textareaRef.current?.focus(), 60);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка открытия диалога.', 'error');
+    }
+  };
+
+  const handlePinMessage = async (msgId: string | null) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.pinMessage(activeConv.id, msgId);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setMessages((prev) => prev.map((m) => ({ ...m, pinned: msgId !== null && m.id === msgId })));
+      pushToast(msgId ? 'Сообщение закреплено.' : 'Сообщение откреплено.', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка закрепления.', 'error');
+    }
+  };
+
+  const handleJumpToPinned = () => {
+    if (!pinnedMessage) return;
+    const el = document.getElementById(`msg-${pinnedMessage.id}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMsgId(pinnedMessage.id);
+      window.setTimeout(() => {
+        setHighlightedMsgId((cur) => (cur === pinnedMessage.id ? null : cur));
+      }, 2400);
+    }
+  };
+
+  const handleToggleTag = async (tagName: string) => {
+    if (!activeConv) return;
+    const exists = activeConv.tags.includes(tagName);
+    const nextTags = exists ? activeConv.tags.filter((t) => t !== tagName) : [...activeConv.tags, tagName];
+    const patch: Partial<Conversation> = { tags: nextTags };
+    if (tagName === 'Ответить') {
+      patch.reminderDueAt = exists ? null : Date.now() + 20 * 60_000;
+    }
+    const res = await api.updateConversation(activeConv.id, patch);
+    setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+  };
+
+  const handleSetReminder = async (seconds: number | null) => {
+    if (!activeConv) return;
+    const dueAt = seconds === null ? null : Date.now() + seconds * 1000;
+    const nextTags = dueAt && !activeConv.tags.includes('Ответить') ? [...activeConv.tags, 'Ответить'] : activeConv.tags;
+    const res = await api.updateConversation(activeConv.id, { reminderDueAt: dueAt, tags: nextTags });
+    setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+    pushToast(dueAt ? 'Напоминание установлено.' : 'Напоминание снято.', 'info');
+  };
+
+  const handleRequestTransfer = async (toUserId: string) => {
+    if (!activeConv || !toUserId) return;
+    try {
+      const res = await api.requestTransfer(activeConv.id, toUserId);
+      setPendingTransfer(res.transfer);
+      setOpenPop(null);
+      pushToast(`Запрос передачи сотруднику ${res.transfer.toUserName} отправлен (15 сек на подтверждение).`, 'amber');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Не удалось запросить передачу.', 'error');
+    }
+  };
+
+  const handleAcceptTransfer = async () => {
+    if (!pendingTransfer || !activeConv) return;
+    try {
+      const res = await api.acceptTransfer(pendingTransfer.id);
+      setPendingTransfer(null);
+      await loadConversationMessages(activeConv.id, false);
+      await loadOrgWorkspace(activeOrgId);
+      pushToast(`Диалог передан сотруднику: ${res.transfer.toUserName}`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка подтверждения передачи.', 'error');
+      await loadConversationMessages(activeConv.id, false);
+    }
+  };
+
+  const handleRejectTransfer = async () => {
+    if (!pendingTransfer || !activeConv) return;
+    try {
+      await api.rejectTransfer(pendingTransfer.id);
+      setPendingTransfer(null);
+      await loadConversationMessages(activeConv.id, false);
+      pushToast('Передача отклонена. Прежний ответственный сохранён.', 'amber');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Ошибка отклонения передачи.', 'error');
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!activeConv || activeConv.status === 'done') return;
+    const imgFile = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
+    if (!imgFile) return;
+    e.preventDefault();
+    const uploaded = await handleUploadAttachment(imgFile);
+    if (uploaded) setPendingAttachment(uploaded);
+  };
+
+  // Dedicated About & Help page (accessible even directly via /help refresh, preserving workspace state)
+  if (activePage === 'help') {
+    return <HelpAboutPage whatsappStatus={whatsappStatus} onBack={closeHelpPage} />;
+  }
+
+  // Boot / Error screen
+  if (!authReady) {
+    return (
+      <div style={{ height: '100dvh', display: 'grid', placeItems: 'center', background: 'var(--bg-canvas)' }}>
+        <div className="mono" style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
+          NEXUS 2.0 // Инициализация терминала...
+        </div>
+      </div>
+    );
+  }
+
+  if (bootError || !user) {
+    return (
+      <div style={{ height: '100dvh', display: 'grid', placeItems: 'center', padding: 24, background: 'var(--bg-canvas)' }}>
+        <div className="nx-card" style={{ maxWidth: 440, width: '100%' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="nx-logo">NX</span>
+            <h2 style={{ margin: 0, fontSize: 16 }}>NEXUS 2.0 — Нет связи с сервером</h2>
+          </div>
+          <div className="nx-alert nx-alert-red">{bootError || 'Не удалось подключиться к backend API.'}</div>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+            Убедитесь, что запущен локальный сервер (`npm run dev`) на порту 3001, и повторите попытку.
+          </div>
+          <button type="button" className="nx-btn nx-btn-primary" onClick={() => void bootstrapSession()}>
+            Повторить подключение
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const transferSecondsLeft = pendingTransfer ? Math.max(0, Math.ceil((pendingTransfer.expiresAt - nowTick) / 1000)) : 0;
+  const activeOrg = organizations.find((o) => o.id === activeOrgId) || null;
+  const canAcceptTransfer =
+    pendingTransfer && (pendingTransfer.toUserId === user.id || activeOrg?.myRole === 'admin');
+
+  return (
+    <div className={`nx-shell ${mobileOpen ? 'mobile-open' : ''}`}>
+      {/* =====================================================================
+          LEFT SIDEBAR — Swiss Terminal Navigation & Conversation Queue
+         ===================================================================== */}
+      <aside className="nx-sidebar">
+        <PublicDemoNotice />
+        <div className="nx-sidebar-top">
+          <div className="nx-brand-row">
+            <div className="nx-brand">
+              <span className="nx-logo">NX</span>
+              <div className="nx-brand-text">
+                <span className="nx-brand-name">NEXUS</span>
+                <span className="nx-brand-ver">2.0</span>
+              </div>
+            </div>
+
+            <div className="nx-top-actions">
+              <div style={{ position: 'relative' }} data-pop-root="true">
+                <button
+                  type="button"
+                  className="nx-btn nx-btn-primary nx-btn-icon"
+                  title="Новый контакт или группа"
+                  aria-label="Добавить контакт или группу"
+                  onClick={() => setOpenPop(openPop === 'new' ? null : 'new')}
+                >
+                  <Plus size={16} />
+                </button>
+                {openPop === 'new' && (
+                  <div className="nx-dropdown nx-dropdown-right" style={{ minWidth: 196 }}>
+                    <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <button
+                        type="button"
+                        className="nx-menu-item"
+                        onClick={() => {
+                          setOpenPop(null);
+                          setModal({ type: 'new_contact' });
+                        }}
+                      >
+                        <span className="nx-menu-item-left">
+                          <Plus size={14} />
+                          <span>Новый контакт</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nx-menu-item"
+                        onClick={() => {
+                          setOpenPop(null);
+                          setModal({ type: 'new_group' });
+                        }}
+                      >
+                        <span className="nx-menu-item-left">
+                          <Users size={14} />
+                          <span>Новая группа WhatsApp</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* P0: Compact 3-dot settings menu replacing standalone theme toggle */}
+              <SettingsMenu theme={theme} onChangeTheme={handleChangeTheme} onOpenHelp={openHelpPage} />
+            </div>
+          </div>
+
+          {/* P0 & P1: Smooth animated Organization Selector with contextual management */}
+          <OrgSelector
+            organizations={organizations}
+            activeOrgId={activeOrgId}
+            userGlobalRole={user.globalRole}
+            onSelect={(id) => {
+              setActiveOrgId(id);
+              setMobileOpen(false);
+            }}
+            onCreateClick={() => setModal({ type: 'org_create' })}
+            onEditClick={(org) => setModal({ type: 'org_edit', org })}
+            onArchiveClick={(org) => setModal({ type: 'org_archive', org })}
+          />
+
+          {/* P1: Dedicated Workspace Navigation (Dialogs vs Broadcasts) */}
+          <div className="nx-ws-nav" role="tablist" aria-label="Разделы рабочей области">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'dialogs'}
+              className={`nx-ws-nav-btn ${section === 'dialogs' ? 'active' : ''}`}
+              onClick={() => setSection('dialogs')}
+            >
+              <MessageSquare size={14} />
+              <span>Диалоги</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'broadcasts'}
+              className={`nx-ws-nav-btn ${section === 'broadcasts' ? 'active' : ''}`}
+              onClick={() => {
+                setSection('broadcasts');
+                setMobileOpen(true);
+              }}
+            >
+              <Megaphone size={14} />
+              <span>Рассылки</span>
+            </button>
+          </div>
+
+          {section === 'dialogs' && (
+            <>
+              <div className="nx-search-box">
+                <Search size={14} className="nx-search-icon" />
+                <input
+                  type="text"
+                  className="nx-input nx-input-search"
+                  placeholder="Поиск по контактам и сообщениям"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="nx-summary-bar mono">
+                <span>Нужно ответить: {summaryCounts.needCount}</span>
+                {summaryCounts.overdueCount > 0 && (
+                  <span style={{ color: 'var(--signal-red)', fontWeight: 600 }}>
+                    Просрочено: {summaryCounts.overdueCount}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        {section === 'dialogs' && (
+          <>
+            <div className="nx-tabs">
+              {(
+                [
+                  ['all', 'Все'],
+                  ['need', 'Ответить'],
+                  ['mine', 'Мои'],
+                  ['groups', 'Группы'],
+                ] as Array<[ListTab, string]>
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`nx-tab ${tab === k ? 'active' : ''}`}
+                  onClick={() => setTab(k)}
+                >
+                  <span>{label}</span>
+                  {k === 'need' && summaryCounts.needCount > 0 && (
+                    <span className="nx-pill-count">{summaryCounts.needCount}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="nx-conv-list">
+              {filteredConversations.length === 0 ? (
+                <div className="nx-empty-state" style={{ padding: '36px 14px' }}>
+                  <div style={{ fontSize: 13 }}>
+                    {conversations.length ? 'Ничего не найдено по текущему фильтру.' : 'В этой организации пока нет диалогов.'}
+                  </div>
+                </div>
+              ) : (
+                filteredConversations.map((c) => {
+                  const dueChip = c.status === 'open' ? formatDueChip(c.reminderDueAt, nowTick) : null;
+                  const need = needsReply(c);
+                  const nonReplyTag = c.tags.find((t) => t !== 'Ответить');
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`nx-conv-item ${activeConvId === c.id ? 'selected' : ''} ${need ? 'needs-reply' : ''} ${dueChip?.overdue ? 'overdue' : ''}`}
+                      onClick={() => {
+                        setSection('dialogs');
+                        setActiveConvId(c.id);
+                        setMobileOpen(true);
+                      }}
+                    >
+                      <div className={`nx-avatar ${c.isGroup ? 'group' : ''}`}>{getInitials(c.name)}</div>
+                      <div className="nx-conv-body">
+                        <div className="nx-conv-row1">
+                          <span className="nx-conv-name">{c.name}</span>
+                          <span className="nx-conv-time">{c.lastActivityLabel}</span>
+                        </div>
+                        <div className="nx-conv-row2">
+                          <span className="nx-conv-preview">{c.lastMessagePreview || 'Нет сообщений'}</span>
+                          {c.unreadCount > 0 && <span className="nx-unread-badge">{c.unreadCount}</span>}
+                        </div>
+                        <div className="nx-chips">
+                          {dueChip && <span className={`nx-chip ${dueChip.overdue ? 'red' : 'amber'}`}>{dueChip.text}</span>}
+                          {nonReplyTag && (
+                            <span className={`nx-chip ${nonReplyTag === 'Жалоба' || nonReplyTag === 'Возврат' ? 'red' : ''}`}>
+                              {nonReplyTag}
+                            </span>
+                          )}
+                          {c.status === 'done' && <span className="nx-chip green">Завершён</span>}
+                          {c.pendingTransfer && <span className="nx-chip amber">Передача → {c.pendingTransfer.toUserName}</span>}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
+
+        {section === 'broadcasts' && (
+          <div className="nx-conv-list" style={{ padding: 14 }}>
+            <div className="nx-section-label">Модуль рассылок</div>
+            <p style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
+              Используйте рабочую область справа для выбора получателей, фильтрации контактов и подтверждённой отправки.
+            </p>
+            <button type="button" className="nx-btn nx-btn-sm" onClick={() => setSection('dialogs')}>
+              ← Вернуться к диалогам
+            </button>
+          </div>
+        )}
+
+        {/* Authenticated User & Role Switcher (for testing RBAC & 15s Transfer live) */}
+        <div className="nx-sidebar-footer">
+          <button
+            type="button"
+            className="nx-user-pill"
+            title="Сменить активного сотрудника (демо RBAC и подтверждение передач)"
+            onClick={() => setModal({ type: 'switch_user' })}
+          >
+            <div className="nx-avatar" style={{ width: 30, height: 30, fontSize: 11 }}>
+              {user.avatarInitials}
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {user.name}
+              </div>
+              <div className="nx-role-badge">{ROLE_LABELS[user.globalRole] || user.globalRole}</div>
+            </div>
+            <UserCheck size={14} style={{ color: 'var(--ink-muted)', flex: 'none' }} />
+          </button>
+        </div>
+      </aside>
+
+      {/* =====================================================================
+          MAIN PANE — Broadcast Workspace OR Conversation Timeline
+         ===================================================================== */}
+      <main className="nx-main">
+        <div className="nx-mobile-demo-notice"><PublicDemoNotice /></div>
+        {section === 'broadcasts' ? (
+          <>
+            <div className="nx-chat-head" style={{ minHeight: 52 }}>
+              <button
+                type="button"
+                className="nx-btn nx-btn-ghost nx-btn-icon nx-back-btn"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setSection('dialogs');
+                }}
+                aria-label="Назад"
+              >
+                <ArrowLeft size={17} />
+              </button>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                NEXUS // {activeOrg?.name} // РАССЫЛКИ
+              </span>
+            </div>
+            <BroadcastWorkspace
+              organizations={organizations}
+              activeOrgId={activeOrgId}
+              conversations={conversations}
+              broadcasts={broadcasts}
+              whatsappStatus={whatsappStatus}
+              onSelectOrg={(id) => setActiveOrgId(id)}
+              onUploadAttachment={handleUploadAttachment}
+              onSendBroadcast={async (payload) => {
+                const res = await api.sendBroadcast(activeOrgId, payload);
+                setBroadcasts((prev) => [res.broadcast, ...prev]);
+                await loadOrgWorkspace(activeOrgId);
+                pushToast(`Рассылка выполнена (${res.broadcast.recipientCount} получ., ${res.broadcast.mode === 'dev_simulated' ? 'симуляция' : 'Live'}).`, 'success');
+              }}
+            />
+          </>
+        ) : !activeConv ? (
+          <div className="nx-empty-state">
+            <div className="nx-logo" style={{ width: 44, height: 44, fontSize: 17, margin: '0 auto' }}>
+              NX
+            </div>
+            <h3>Выберите диалог</h3>
+            <p style={{ fontSize: 13, margin: 0 }}>
+              Все переписки организации <b>{activeOrg?.name}</b> в едином терминале. Янтарная полоска слева отмечает
+              диалоги, требующие ответа.
+            </p>
+            <div className="mono" style={{ marginTop: 14, fontSize: 11, color: 'var(--ink-muted)' }}>
+              {whatsappStatus?.mode === 'live' ? 'WHATSAPP CLOUD API: LIVE' : 'WHATSAPP: ЛОКАЛЬНЫЙ РЕЖИМ (СИМУЛЯЦИЯ)'}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Chat Header */}
+            <header className="nx-chat-head">
+              <button
+                type="button"
+                className="nx-btn nx-btn-ghost nx-btn-icon nx-back-btn"
+                onClick={() => setMobileOpen(false)}
+                aria-label="К списку диалогов"
+              >
+                <ArrowLeft size={18} />
+              </button>
+
+              <div className={`nx-avatar ${activeConv.isGroup ? 'group' : ''}`}>{getInitials(activeConv.name)}</div>
+
+              <div className="nx-chat-who">
+                <div className="nx-chat-title-row">
+                  <span className="nx-chat-title">{activeConv.name}</span>
+                  {activeConv.status === 'done' && <span className="nx-chip green">Завершён</span>}
+                </div>
+                <div className="nx-chat-sub">
+                  {[
+                    activeConv.kind,
+                    activeConv.phone,
+                    activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
+                    `Ответственный: ${activeConv.ownerName}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              </div>
+
+              <div className="nx-head-actions">
+                {activeConv.status === 'open' && (
+                  <button type="button" className="nx-btn nx-btn-primary nx-btn-sm" onClick={handleCompleteConversation}>
+                    <CheckCircle2 size={14} />
+                    <span>Завершить диалог</span>
+                  </button>
+                )}
+
+                <div style={{ position: 'relative' }} data-pop-root="true">
+                  <button
+                    type="button"
+                    className={`nx-btn nx-btn-icon ${openPop === 'actions' ? 'active' : ''}`}
+                    title="Действия по диалогу"
+                    aria-label="Действия по диалогу"
+                    onClick={() => setOpenPop(openPop === 'actions' ? null : 'actions')}
+                  >
+                    <MoreHorizontal size={17} />
+                  </button>
+
+                  {openPop === 'actions' && (
+                    <div className="nx-popover nx-actions-pop">
+                      <div>
+                        <div className="nx-section-label">Метки</div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {labels.map((lbl) => {
+                            const on = activeConv.tags.includes(lbl.name);
+                            return (
+                              <button
+                                key={lbl.id}
+                                type="button"
+                                className={`nx-btn nx-btn-sm ${on ? 'nx-btn-primary' : ''}`}
+                                onClick={() => void handleToggleTag(lbl.name)}
+                              >
+                                {lbl.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="nx-section-label">Передать коллеге (подтверждение 15 сек)</div>
+                        <select
+                          className="nx-input"
+                          value=""
+                          disabled={Boolean(pendingTransfer)}
+                          onChange={(e) => {
+                            if (e.target.value) void handleRequestTransfer(e.target.value);
+                          }}
+                        >
+                          <option value="">
+                            {pendingTransfer ? `Ожидает подтверждения (${pendingTransfer.toUserName})...` : 'Выберите сотрудника...'}
+                          </option>
+                          {orgMembers
+                            .filter((m) => m.userId !== activeConv.ownerUserId)
+                            .map((m) => (
+                              <option key={m.userId} value={m.userId}>
+                                {m.name} ({ROLE_LABELS[m.role] || m.role})
+                              </option>
+                            ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          style={{ marginTop: 4 }}
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'transfer_audit' });
+                          }}
+                        >
+                          <span className="nx-menu-item-left">
+                            <History size={14} />
+                            <span>История передач ({transferAudit.length})</span>
+                          </span>
+                        </button>
+                      </div>
+
+                      <div>
+                        <div className="nx-section-label">Напоминание</div>
+                        {activeConv.reminderDueAt ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span className="nx-chip amber">{formatDueChip(activeConv.reminderDueAt, nowTick)?.text}</span>
+                            <button type="button" className="nx-btn nx-btn-sm" onClick={() => void handleSetReminder(null)}>
+                              Снять
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                            <button type="button" className="nx-btn nx-btn-sm" onClick={() => void handleSetReminder(600)}>
+                              +10 мин
+                            </button>
+                            <button type="button" className="nx-btn nx-btn-sm" onClick={() => void handleSetReminder(1200)}>
+                              +20 мин
+                            </button>
+                            <button type="button" className="nx-btn nx-btn-sm" onClick={() => void handleSetReminder(3600)}>
+                              +1 час
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="nx-section-label">Контакт и отладка</div>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'rename_contact' });
+                          }}
+                        >
+                          Переименовать контакт
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'edit_phone' });
+                          }}
+                        >
+                          Изменить телефон
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'custom_kind' });
+                          }}
+                        >
+                          Роль контакта ({activeConv.kind || 'не указано'})
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'incoming_sim' });
+                          }}
+                        >
+                          Симулировать входящее сообщение
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            {/* Active Tags & SLA Strip */}
+            {(activeConv.tags.length > 0 || activeConv.reminderDueAt) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  padding: '6px 16px',
+                  borderBottom: '1px solid var(--border)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                {activeConv.tags.map((t) => (
+                  <span key={t} className={`nx-chip ${t === 'Ответить' ? 'amber' : t === 'Жалоба' || t === 'Возврат' ? 'red' : ''}`}>
+                    {t}
+                  </span>
+                ))}
+                {activeConv.status === 'open' && activeConv.reminderDueAt && (
+                  <span className={`nx-chip ${formatDueChip(activeConv.reminderDueAt, nowTick)?.overdue ? 'red' : 'amber'}`}>
+                    <Clock size={11} />
+                    <span>{formatDueChip(activeConv.reminderDueAt, nowTick)?.text}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Authoritative 15-second Transfer Confirmation Banner */}
+            {pendingTransfer && pendingTransfer.status === 'pending' && (
+              <div className="nx-transfer-banner" role="status" aria-live="polite">
+                <div className="nx-transfer-info">
+                  <ArrowRightLeft size={15} style={{ flex: 'none', color: 'var(--signal-amber)' }} />
+                  <span>
+                    Передача диалога: <b>{pendingTransfer.fromUserName}</b> → <b>{pendingTransfer.toUserName}</b>.
+                    Ответственность изменится только после подтверждения.
+                  </span>
+                  <span className="nx-transfer-timer">{transferSecondsLeft}с</span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                  {canAcceptTransfer && (
+                    <button type="button" className="nx-btn nx-btn-green nx-btn-sm" onClick={handleAcceptTransfer}>
+                      <Check size={13} />
+                      <span>Принять</span>
+                    </button>
+                  )}
+                  <button type="button" className="nx-btn nx-btn-danger nx-btn-sm" onClick={handleRejectTransfer}>
+                    <X size={13} />
+                    <span>Отклонить</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Pinned Message Banner (supports text, image, document, and VIDEO thumbnail + icon + duration!) */}
+            {pinnedMessage && (
+              <div className="nx-pin-banner">
+                <button
+                  type="button"
+                  className="nx-pin-banner-btn"
+                  onClick={handleJumpToPinned}
+                  title="Перейти к закреплённому сообщению"
+                >
+                  {pinnedMessage.attachment?.kind === 'video' ? (
+                    <div className="nx-pin-thumb">
+                      {pinnedMessage.attachment.thumbnailUrl ? (
+                        <img
+                          src={pinnedMessage.attachment.thumbnailUrl}
+                          alt="Превью видео"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <Film size={15} />
+                      )}
+                    </div>
+                  ) : pinnedMessage.attachment?.kind === 'image' ? (
+                    <img src={resolveAssetUrl(pinnedMessage.attachment.url)} alt="Превью" className="nx-pin-thumb" />
+                  ) : (
+                    <div className="nx-pin-thumb">
+                      <Pin size={13} />
+                    </div>
+                  )}
+
+                  <div className="nx-pin-meta">
+                    <span className="nx-pin-label">
+                      <Pin size={11} />
+                      <span>Закреплено</span>
+                      {pinnedMessage.attachment?.kind === 'video' && (
+                        <>
+                          <Film size={11} />
+                          <span>Видео · {formatDurationShort(pinnedMessage.attachment.durationSeconds)}</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="nx-pin-text">
+                      {pinnedMessage.text ||
+                        (pinnedMessage.attachment?.kind === 'video'
+                          ? `Видеовложение: ${pinnedMessage.attachment.fileName}`
+                          : pinnedMessage.attachment?.fileName || (pinnedMessage.stickerUrl ? 'Стикер' : 'Медиа'))}
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="nx-btn nx-btn-ghost nx-btn-sm"
+                  onClick={() => void handlePinMessage(null)}
+                  title="Открепить сообщение"
+                >
+                  <PinOff size={13} />
+                  <span>Открепить</span>
+                </button>
+              </div>
+            )}
+
+            {/* Messages Timeline */}
+            <div className="nx-messages">
+              {messages.map((m) => {
+                if (m.direction === 'sys') {
+                  return (
+                    <div key={m.id} id={`msg-${m.id}`} className="nx-msg-row sys">
+                      <div className={`nx-sys-pill ${m.systemType === 'transfer' ? 'transfer' : ''}`}>
+                        {m.systemType === 'transfer' && <ArrowRightLeft size={12} />}
+                        <span>{m.text}</span>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const vState = voiceState[m.id] || { playing: false, pos: 0 };
+                const isStickerOnly = Boolean(m.stickerUrl && !m.text && !m.attachment);
+
+                return (
+                  <div
+                    key={m.id}
+                    id={`msg-${m.id}`}
+                    className={`nx-msg-row ${m.direction} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                  >
+                    <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}>
+                      {m.forwarded && (
+                        <div className="nx-msg-fwd">
+                          <Forward size={11} />
+                          <span>Переслано</span>
+                        </div>
+                      )}
+
+                      {m.stickerUrl &&
+                        (m.stickerAnimated || m.stickerUrl.endsWith('.webm') ? (
+                          <video
+                            src={resolveAssetUrl(m.stickerUrl)}
+                            className="nx-sticker-img"
+                            autoPlay
+                            loop
+                            muted
+                            playsInline
+                          />
+                        ) : (
+                          <img src={resolveAssetUrl(m.stickerUrl)} alt="Стикер" className="nx-sticker-img" />
+                        ))}
+
+                      {m.attachment?.kind === 'image' && (
+                        <img
+                          src={resolveAssetUrl(m.attachment.url)}
+                          alt={m.attachment.fileName}
+                          className="nx-media-img"
+                        />
+                      )}
+
+                      {m.attachment?.kind === 'video' && (
+                        <VideoMessagePlayer
+                          src={m.attachment.url}
+                          fileName={m.attachment.fileName}
+                          initialDuration={m.attachment.durationSeconds}
+                        />
+                      )}
+
+                      {m.attachment?.kind === 'document' && (
+                        <div className="nx-doc-card">
+                          <FileText size={18} style={{ flex: 'none' }} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {m.attachment.fileName}
+                            </div>
+                            <div className="mono" style={{ fontSize: 11, opacity: 0.72 }}>
+                              {Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} КБ
+                            </div>
+                          </div>
+                          <a
+                            href={`${resolveAssetUrl(m.attachment.url)}&download=1`}
+                            download={m.attachment.fileName}
+                            className="nx-btn nx-btn-sm"
+                            style={{ textDecoration: 'none', color: 'var(--ink)' }}
+                          >
+                            <Download size={13} />
+                          </a>
+                        </div>
+                      )}
+
+                      {m.voice && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 210 }}>
+                          <button
+                            type="button"
+                            className="nx-btn nx-btn-primary nx-btn-icon"
+                            style={{ borderRadius: '50%', width: 32, height: 32 }}
+                            onClick={() =>
+                              setVoiceState((prev) => ({
+                                ...prev,
+                                [m.id]: { playing: !vState.playing, pos: vState.pos },
+                              }))
+                            }
+                            aria-label={vState.playing ? 'Пауза' : 'Воспроизвести голосовое'}
+                          >
+                            {vState.playing ? <Pause size={14} /> : <Play size={14} />}
+                          </button>
+                          <div
+                            style={{
+                              flex: 1,
+                              height: 4,
+                              borderRadius: 4,
+                              background: 'var(--border-strong)',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                height: '100%',
+                                width: `${(vState.pos / Math.max(1, m.voice.durationSeconds)) * 100}%`,
+                                background: 'var(--ink)',
+                              }}
+                            />
+                          </div>
+                          <span className="mono" style={{ fontSize: 11 }}>
+                            {formatDurationShort(vState.playing ? vState.pos : m.voice.durationSeconds)}
+                          </span>
+                        </div>
+                      )}
+
+                      {m.text && <div className="nx-msg-text">{m.text}</div>}
+
+                      <div className="nx-msg-footer">
+                        {m.pinned && <Pin size={10} />}
+                        {m.direction === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
+                        <span>{m.timeLabel}</span>
+                      </div>
+                    </div>
+
+                    <div className="nx-msg-actions">
+                      {m.text && (
+                        <button
+                          type="button"
+                          className="nx-msg-act-btn"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(m.text).catch(() => {});
+                            pushToast('Текст скопирован.', 'info');
+                          }}
+                        >
+                          <Copy size={11} />
+                          <span>Копировать</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="nx-msg-act-btn"
+                        onClick={() => void handlePinMessage(m.pinned ? null : m.id)}
+                      >
+                        <Pin size={11} />
+                        <span>{m.pinned ? 'Открепить' : 'Закрепить'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nx-msg-act-btn"
+                        onClick={() => setModal({ type: 'forward', message: m })}
+                      >
+                        <Forward size={11} />
+                        <span>Переслать</span>
+                      </button>
+                      {m.attachment && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
+                        <a
+                          href={`${resolveAssetUrl(m.attachment.url)}&download=1`}
+                          download={m.attachment.fileName}
+                          className="nx-msg-act-btn"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <Download size={11} />
+                          <span>Скачать</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* ================================================================
+                P0 CRITICAL FIX: Completed Conversation Bar vs Active Composer
+               ================================================================ */}
+            <div className="nx-composer-shell" data-pop-root="true">
+              {activeConv.status === 'done' ? (
+                <div className="nx-completed-bar" data-testid="completed-conversation-panel">
+                  <div className="nx-completed-text">
+                    <CheckCircle2 size={16} style={{ color: 'var(--signal-green)', flex: 'none' }} />
+                    <span>Диалог завершён. На «Спасибо» отвечать не нужно.</span>
+                  </div>
+                  <button type="button" className="nx-btn nx-btn-primary nx-btn-sm" onClick={handleReopenConversation}>
+                    <RotateCcw size={13} />
+                    <span>Открыть снова</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Pre-send Attachment Preview Tray */}
+                  {pendingAttachment && (
+                    <div className="nx-attach-preview">
+                      <div className="nx-attach-preview-left">
+                        {pendingAttachment.kind === 'image' ? (
+                          <img src={resolveAssetUrl(pendingAttachment.url)} alt="Превью" className="nx-attach-thumb" />
+                        ) : pendingAttachment.kind === 'video' ? (
+                          <div className="nx-attach-thumb">
+                            {pendingAttachment.thumbnailUrl ? (
+                              <img
+                                src={pendingAttachment.thumbnailUrl}
+                                alt="Превью видео"
+                                style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 5 }}
+                              />
+                            ) : (
+                              <Film size={18} />
+                            )}
+                          </div>
+                        ) : (
+                          <div className="nx-attach-thumb">
+                            <FileText size={18} />
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {pendingAttachment.fileName}
+                          </div>
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                            {pendingAttachment.kind === 'video'
+                              ? `Видео · ${formatDurationShort(pendingAttachment.durationSeconds)} · `
+                              : ''}
+                            {Math.max(1, Math.round(pendingAttachment.sizeBytes / 1024))} КБ
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="nx-btn nx-btn-ghost nx-btn-sm"
+                        onClick={() => setPendingAttachment(null)}
+                        aria-label="Убрать вложение"
+                      >
+                        <X size={14} />
+                        <span>Убрать</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Unified Emoji & Sticker Picker Popover */}
+                  {openPop === 'picker' && (
+                    <EmojiStickerPicker
+                      emojiPrefs={emojiPrefs}
+                      packs={stickerPacks}
+                      stickers={stickers}
+                      stickerState={stickerState}
+                      currentUserId={user.id}
+                      onSelectEmoji={handleInsertEmoji}
+                      onToggleFavoriteEmoji={handleToggleFavoriteEmoji}
+                      onChangeSkinTone={handleChangeSkinTone}
+                      onSendSticker={handleSendSticker}
+                      onToggleFavoriteSticker={async (id) => {
+                        const res = await api.toggleFavoriteSticker(id);
+                        setStickerState(res.userState);
+                      }}
+                      onDeleteSticker={async (id) => {
+                        await api.deleteSticker(id);
+                        await loadStickers();
+                      }}
+                      onCreatePack={async (name) => {
+                        await api.createStickerPack(name);
+                        await loadStickers();
+                      }}
+                      onRenamePack={async (packId, name) => {
+                        await api.renameStickerPack(packId, name);
+                        await loadStickers();
+                      }}
+                      onDeletePack={async (packId) => {
+                        await api.deleteStickerPack(packId);
+                        await loadStickers();
+                      }}
+                      onOpenCreateSticker={() => {
+                        setOpenPop(null);
+                        setModal({ type: 'create_sticker' });
+                      }}
+                      onOpenImportWhatsApp={() => {
+                        setOpenPop(null);
+                        setModal({ type: 'import_wa_stickers' });
+                      }}
+                      onClose={() => setOpenPop(null)}
+                    />
+                  )}
+
+                  {/* Quick Replies Popover */}
+                  {openPop === 'quick' && (
+                    <div className="nx-popover nx-quick-pop">
+                      <div className="nx-section-label">Быстрые фразы</div>
+                      {quickReplies.length === 0 ? (
+                        <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: '6px 4px' }}>
+                          Пока нет быстрых фраз.
+                        </div>
+                      ) : (
+                        quickReplies.map((qr) => (
+                          <button
+                            key={qr.id}
+                            type="button"
+                            className="nx-menu-item"
+                            onClick={() => {
+                              setDraft((prev) => (prev ? `${prev} ${qr.text}` : qr.text));
+                              setOpenPop(null);
+                              textareaRef.current?.focus();
+                            }}
+                          >
+                            <span style={{ fontSize: 12.5 }}>{qr.text}</span>
+                          </button>
+                        ))
+                      )}
+                      <div className="nx-dropdown-footer" style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="nx-menu-item"
+                          style={{ fontWeight: 600 }}
+                          onClick={() => {
+                            setOpenPop(null);
+                            setModal({ type: 'quick_replies' });
+                          }}
+                        >
+                          Изменить фразы
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Message Composer */}
+                  <div className="nx-composer" data-testid="active-message-composer">
+                    <button
+                      type="button"
+                      className={`nx-btn nx-btn-ghost nx-btn-icon ${openPop === 'picker' ? 'active' : ''}`}
+                      title="Эмодзи и стикеры"
+                      aria-label="Открыть эмодзи и стикеры"
+                      onClick={() => setOpenPop(openPop === 'picker' ? null : 'picker')}
+                    >
+                      <Smile size={18} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-ghost nx-btn-icon"
+                      title="Прикрепить фото, документ или видео (до 20 сек)"
+                      aria-label="Прикрепить файл"
+                      disabled={uploadingMedia}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Paperclip size={17} />
+                    </button>
+
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*,video/mp4,video/webm,video/quicktime,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip"
+                      hidden
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        const uploaded = await handleUploadAttachment(file);
+                        if (uploaded) setPendingAttachment(uploaded);
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      className={`nx-btn nx-btn-ghost nx-btn-sm ${openPop === 'quick' ? 'active' : ''}`}
+                      title="Быстрые фразы"
+                      onClick={() => setOpenPop(openPop === 'quick' ? null : 'quick')}
+                    >
+                      <Zap size={14} />
+                      <span>Фразы</span>
+                    </button>
+
+                    <textarea
+                      ref={textareaRef}
+                      className="nx-composer-input"
+                      rows={1}
+                      placeholder={uploadingMedia ? 'Загрузка вложения...' : 'Написать сообщение...'}
+                      value={draft}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        e.target.style.height = 'auto';
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+                      }}
+                      onPaste={handlePaste}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSendMessage();
+                        }
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-primary"
+                      disabled={sendingMsg || uploadingMedia || (!draft.trim() && !pendingAttachment)}
+                      onClick={() => void handleSendMessage()}
+                    >
+                      <Send size={14} />
+                      <span>Отправить</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* =====================================================================
+          MODALS
+         ===================================================================== */}
+      {modal?.type === 'org_create' && (
+        <OrgFormModal
+          title="Добавить организацию"
+          submitLabel="Создать"
+          onClose={() => setModal(null)}
+          onSubmit={async (values) => {
+            const res = await api.createOrganization(values);
+            await loadOrganizations(res.organization.id);
+            pushToast(`Организация «${res.organization.name}» создана.`, 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'org_edit' && (
+        <OrgFormModal
+          title="Редактировать организацию"
+          submitLabel="Сохранить"
+          initial={modal.org}
+          onClose={() => setModal(null)}
+          onSubmit={async (values) => {
+            await api.updateOrganization(modal.org.id, values);
+            await loadOrganizations(activeOrgId);
+            pushToast('Данные организации обновлены.', 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'org_archive' && (
+        <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && setModal(null)}>
+          <div className="nx-modal" role="dialog" aria-modal="true" aria-label="Подтверждение архивации">
+            <div className="nx-modal-header">
+              <h3 className="nx-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Archive size={17} style={{ color: 'var(--signal-red)' }} />
+                <span>Архивировать «{modal.org.name}»?</span>
+              </h3>
+              <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={() => setModal(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
+              Организация будет скрыта из активного списка. История переписок и аудита передач <b>не удаляется</b> и
+              сохраняется в базе данных.
+            </p>
+            <div className="nx-modal-footer">
+              <button type="button" className="nx-btn" onClick={() => setModal(null)}>
+                Отмена
+              </button>
+              <button
+                type="button"
+                className="nx-btn nx-btn-danger"
+                onClick={async () => {
+                  try {
+                    const res = await api.archiveOrganization(modal.org.id);
+                    setModal(null);
+                    await loadOrganizations();
+                    pushToast(res.message, 'info');
+                  } catch (err) {
+                    pushToast(err instanceof Error ? err.message : 'Не удалось архивировать организацию.', 'error');
+                  }
+                }}
+              >
+                Подтвердить архивацию
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {modal?.type === 'new_contact' && (
+        <SimpleFormModal
+          title="Новый контакт"
+          fields={[
+            { name: 'name', label: 'Имя контакта', placeholder: 'Например: Серикбаев Арман', required: true },
+            { name: 'phone', label: 'Телефон', placeholder: '+7 701 ...' },
+            { name: 'kind', label: 'Категория', placeholder: 'Студент / Родитель' },
+          ]}
+          submitLabel="Добавить"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.createConversation(activeOrgId, {
+              name: v.name,
+              phone: v.phone,
+              kind: v.kind || 'Студент',
+              isGroup: false,
+            });
+            await loadOrgWorkspace(activeOrgId);
+            setActiveConvId(res.conversation.id);
+            setMobileOpen(true);
+            pushToast('Контакт добавлен.', 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'new_group' && (
+        <SimpleFormModal
+          title="Новая группа WhatsApp"
+          fields={[
+            { name: 'name', label: 'Название группы', placeholder: 'Например: Родители Ast-College-253', required: true },
+            { name: 'members', label: 'Количество участников', placeholder: '15' },
+          ]}
+          submitLabel="Создать группу"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.createConversation(activeOrgId, {
+              name: v.name,
+              isGroup: true,
+              memberCount: Math.max(1, Number(v.members) || 2),
+            });
+            await loadOrgWorkspace(activeOrgId);
+            setActiveConvId(res.conversation.id);
+            setMobileOpen(true);
+            pushToast('Группа создана.', 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'rename_contact' && activeConv && (
+        <SimpleFormModal
+          title="Переименовать контакт"
+          fields={[{ name: 'name', label: 'Новое имя', defaultValue: activeConv.name, required: true }]}
+          submitLabel="Сохранить"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.updateConversation(activeConv.id, { name: v.name });
+            setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+          }}
+        />
+      )}
+
+      {modal?.type === 'edit_phone' && activeConv && (
+        <SimpleFormModal
+          title="Телефон контакта"
+          fields={[{ name: 'phone', label: 'Номер телефона', defaultValue: activeConv.phone, placeholder: '+7 ...' }]}
+          submitLabel="Сохранить"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.updateConversation(activeConv.id, { phone: v.phone });
+            setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+          }}
+        />
+      )}
+
+      {modal?.type === 'custom_kind' && activeConv && (
+        <SimpleFormModal
+          title="Роль / метка контакта"
+          fields={[
+            {
+              name: 'kind',
+              label: 'Кто это (например: Студент, Родитель, Куратор)',
+              defaultValue: activeConv.kind,
+            },
+          ]}
+          submitLabel="Сохранить"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.updateConversation(activeConv.id, { kind: v.kind });
+            setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+          }}
+        />
+      )}
+
+      {modal?.type === 'incoming_sim' && activeConv && (
+        <SimpleFormModal
+          title="Симулировать входящее сообщение"
+          fields={[
+            {
+              name: 'text',
+              label: 'Текст от клиента (если диалог завершён, он автоматически откроется снова)',
+              placeholder: 'Здравствуйте, подскажите...',
+              multiline: true,
+              required: true,
+            },
+          ]}
+          submitLabel="Записать входящее"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const res = await api.recordIncoming(activeConv.id, v.text);
+            setMessages((prev) => [...prev, res.message]);
+            setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+            if (res.reopened) pushToast('Диалог автоматически открыт после нового входящего сообщения.', 'info');
+          }}
+        />
+      )}
+
+      {modal?.type === 'quick_replies' && (
+        <SimpleFormModal
+          title="Быстрые фразы организации"
+          fields={[
+            {
+              name: 'phrases',
+              label: 'Каждая фраза с новой строки',
+              defaultValue: quickReplies.map((q) => q.text).join('\n'),
+              multiline: true,
+            },
+          ]}
+          submitLabel="Сохранить фразы"
+          onClose={() => setModal(null)}
+          onSubmit={async (v) => {
+            const list = v.phrases
+              .split('\n')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const res = await api.saveQuickReplies(activeOrgId, list);
+            setQuickReplies(res.quickReplies);
+            pushToast('Быстрые фразы сохранены.', 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'forward' && activeConv && (
+        <ForwardModal
+          conversations={conversations.filter((c) => c.id !== activeConv.id && c.status === 'open')}
+          onClose={() => setModal(null)}
+          onForward={async (targetIds) => {
+            const res = await api.forwardMessage(activeConv.id, modal.message.id, targetIds);
+            await loadOrgWorkspace(activeOrgId);
+            pushToast(`Сообщение переслано (${res.forwardedCount}).`, 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'transfer_audit' && (
+        <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && setModal(null)}>
+          <div className="nx-modal" role="dialog" aria-modal="true" aria-label="История передач диалога">
+            <div className="nx-modal-header">
+              <h3 className="nx-modal-title">Аудит передач диалога</h3>
+              <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={() => setModal(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+              В чате отображается только последнее успешное уведомление о передаче. Полная история хранится здесь для
+              аудита.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
+              {transferAudit.length === 0 ? (
+                <div style={{ fontSize: 13, color: 'var(--ink-muted)', padding: 12 }}>Передач по этому диалогу не было.</div>
+              ) : (
+                transferAudit.map((rec) => (
+                  <div key={rec.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span
+                        className={`nx-chip ${
+                          rec.outcome === 'accepted'
+                            ? 'green'
+                            : rec.outcome === 'rejected' || rec.outcome === 'expired'
+                              ? 'red'
+                              : 'amber'
+                        }`}
+                      >
+                        {rec.outcome}
+                      </span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                        {new Date(rec.timestamp).toLocaleString('ru-RU')}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12.5, marginTop: 4 }}>{rec.details}</div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="nx-modal-footer">
+              <button type="button" className="nx-btn nx-btn-primary" onClick={() => setModal(null)}>
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {modal?.type === 'create_sticker' && (
+        <StickerCreatorModal
+          packs={stickerPacks}
+          currentUserId={user.id}
+          conversationMedia={conversationMedia}
+          onClose={() => setModal(null)}
+          onSubmit={async (params) => {
+            await api.uploadSticker(params);
+            await loadStickers();
+            pushToast('Стикер создан и сохранён в вашей коллекции.', 'success');
+          }}
+        />
+      )}
+
+      {modal?.type === 'import_wa_stickers' && (
+        <WhatsAppStickerImportModal
+          note={whatsappImportNote}
+          onClose={() => setModal(null)}
+          onImport={async (files, packName) => {
+            const res = await api.importWhatsAppStickers(files, packName);
+            await loadStickers();
+            pushToast(`Импортировано стикеров: ${res.imported.length}`, 'success');
+            return { importedCount: res.imported.length, skipped: res.skipped };
+          }}
+        />
+      )}
+
+      {modal?.type === 'switch_user' && (
+        <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && setModal(null)}>
+          <div className="nx-modal" role="dialog" aria-modal="true" aria-label="Смена сотрудника">
+            <div className="nx-modal-header">
+              <h3 className="nx-modal-title">Сменить активного пользователя</h3>
+              <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={() => setModal(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+              Позволяет проверить права ролей (Администратор / Менеджер / Сотрудник), изоляцию организаций и принятие
+              15-секундных передач.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {demoUsers.map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  className={`nx-btn ${u.id === user.id ? 'nx-btn-primary' : ''}`}
+                  style={{ justifyContent: 'space-between', height: 42, padding: '0 12px' }}
+                  onClick={async () => {
+                    setModal(null);
+                    await bootstrapSession(u.id);
+                    pushToast(`Вы вошли как ${u.name} (${ROLE_LABELS[u.globalRole]}).`, 'info');
+                  }}
+                >
+                  <span>
+                    {u.name} ({u.email})
+                  </span>
+                  <span className="mono" style={{ fontSize: 11 }}>
+                    {ROLE_LABELS[u.globalRole]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toasts */}
+      <div className="nx-toast-stack" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`nx-toast ${t.tone}`}>
+            <span>{t.text}</span>
+            <button
+              type="button"
+              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+              aria-label="Закрыть уведомление"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// Helper Modals
+// =============================================================================
+function OrgFormModal({
+  title,
+  submitLabel,
+  initial,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  submitLabel: string;
+  initial?: Organization;
+  onSubmit: (v: { name: string; category: OrgCategory; description: string; phone: string }) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(initial?.name || '');
+  const [category, setCategory] = useState<OrgCategory>(initial?.category || 'edu');
+  const [description, setDescription] = useState(initial?.description || '');
+  const [phone, setPhone] = useState(initial?.phone || '');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (name.trim().length < 2) {
+      setError('Название должно содержать минимум 2 символа.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onSubmit({ name: name.trim(), category, description: description.trim(), phone: phone.trim() });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка сохранения.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="nx-modal" onSubmit={handleSave} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="nx-modal-header">
+          <h3 className="nx-modal-title">{title}</h3>
+          <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        {error && <div className="nx-alert nx-alert-red">{error}</div>}
+        <div className="nx-field">
+          <label>Название организации</label>
+          <input className="nx-input" value={name} onChange={(e) => setName(e.target.value)} autoFocus required />
+        </div>
+        <div className="nx-field">
+          <label>Профиль</label>
+          <select className="nx-input" value={category} onChange={(e) => setCategory(e.target.value as OrgCategory)}>
+            <option value="edu">Образование</option>
+            <option value="sales">Продажи</option>
+            <option value="support">Поддержка</option>
+            <option value="other">Другое</option>
+          </select>
+        </div>
+        <div className="nx-field">
+          <label>Описание</label>
+          <input className="nx-input" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        <div className="nx-field">
+          <label>Рабочий телефон</label>
+          <input className="nx-input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+7 ..." />
+        </div>
+        <div className="nx-modal-footer">
+          <button type="button" className="nx-btn" onClick={onClose} disabled={busy}>
+            Отмена
+          </button>
+          <button type="submit" className="nx-btn nx-btn-primary" disabled={busy}>
+            {busy ? 'Сохранение...' : submitLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function SimpleFormModal({
+  title,
+  fields,
+  submitLabel,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  fields: Array<{ name: string; label: string; placeholder?: string; defaultValue?: string; required?: boolean; multiline?: boolean }>;
+  submitLabel: string;
+  onSubmit: (values: Record<string, string>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(fields.map((f) => [f.name, f.defaultValue || '']))
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    for (const f of fields) {
+      if (f.required && !values[f.name]?.trim()) {
+        setError(`Заполните поле «${f.label}».`);
+        return;
+      }
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onSubmit(values);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="nx-modal" onSubmit={handleSubmit} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="nx-modal-header">
+          <h3 className="nx-modal-title">{title}</h3>
+          <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        {error && <div className="nx-alert nx-alert-red">{error}</div>}
+        {fields.map((f, idx) => (
+          <div className="nx-field" key={f.name}>
+            <label>{f.label}</label>
+            {f.multiline ? (
+              <textarea
+                className="nx-textarea"
+                rows={5}
+                placeholder={f.placeholder}
+                value={values[f.name] || ''}
+                autoFocus={idx === 0}
+                onChange={(e) => setValues((p) => ({ ...p, [f.name]: e.target.value }))}
+              />
+            ) : (
+              <input
+                className="nx-input"
+                placeholder={f.placeholder}
+                value={values[f.name] || ''}
+                autoFocus={idx === 0}
+                onChange={(e) => setValues((p) => ({ ...p, [f.name]: e.target.value }))}
+              />
+            )}
+          </div>
+        ))}
+        <div className="nx-modal-footer">
+          <button type="button" className="nx-btn" onClick={onClose} disabled={busy}>
+            Отмена
+          </button>
+          <button type="submit" className="nx-btn nx-btn-primary" disabled={busy}>
+            {busy ? 'Сохранение...' : submitLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ForwardModal({
+  conversations,
+  onForward,
+  onClose,
+}: {
+  conversations: Conversation[];
+  onForward: (ids: string[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="nx-modal" role="dialog" aria-modal="true" aria-label="Переслать сообщение">
+        <div className="nx-modal-header">
+          <h3 className="nx-modal-title">Переслать сообщение</h3>
+          <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="nx-bc-recipients">
+          {conversations.map((c) => (
+            <label key={c.id} className="nx-bc-recipient-row">
+              <input
+                type="checkbox"
+                checked={selected.includes(c.id)}
+                onChange={() =>
+                  setSelected((prev) => (prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]))
+                }
+              />
+              <span>{c.name}</span>
+            </label>
+          ))}
+        </div>
+        <div className="nx-modal-footer">
+          <button type="button" className="nx-btn" onClick={onClose} disabled={busy}>
+            Отмена
+          </button>
+          <button
+            type="button"
+            className="nx-btn nx-btn-primary"
+            disabled={busy || !selected.length}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onForward(selected);
+                onClose();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Переслать ({selected.length})
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default App;

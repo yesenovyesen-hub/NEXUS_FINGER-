@@ -1,0 +1,341 @@
+import type { Broadcast, Contact, Conversation, CustomLabel, DatabaseState, EmojiPreferences, MediaAttachment, Message, Organization, OrganizationMembership, QuickReply, Sticker, StickerPack, TransferAuditRecord, TransferRequest, User, UserPreferences, UserStickerState } from '../types.js';
+
+export class CoreStore {
+  constructor(protected state: DatabaseState, private readonly save: (state: DatabaseState) => void = () => {}) {}
+  persist() { this.save(this.state); }
+  // --- Users & Memberships ---
+  getUsers(): User[] {
+    return this.state.users;
+  }
+
+  getUserById(id: string): User | undefined {
+    return this.state.users.find((u) => u.id === id);
+  }
+
+  getUserByEmail(email: string): User | undefined {
+    const clean = email.trim().toLowerCase();
+    return this.state.users.find((u) => u.email.toLowerCase() === clean);
+  }
+
+  getMembership(organizationId: string, userId: string): OrganizationMembership | undefined {
+    return this.state.memberships.find((m) => m.organizationId === organizationId && m.userId === userId);
+  }
+
+  getMembershipsForUser(userId: string): OrganizationMembership[] {
+    return this.state.memberships.filter((m) => m.userId === userId);
+  }
+
+  getMembersForOrg(organizationId: string): Array<{ user: User; role: OrganizationMembership['role'] }> {
+    return this.state.memberships
+      .filter((m) => m.organizationId === organizationId)
+      .map((m) => ({ user: this.getUserById(m.userId)!, role: m.role }))
+      .filter((x) => Boolean(x.user));
+  }
+
+  addMembership(m: OrganizationMembership) {
+    this.state.memberships.push(m);
+    this.persist();
+  }
+
+  // --- Organizations ---
+  getOrganizationsForUser(userId: string, includeArchived = false): Organization[] {
+    const orgIds = new Set(this.getMembershipsForUser(userId).map((m) => m.organizationId));
+    return this.state.organizations.filter((o) => orgIds.has(o.id) && (includeArchived || !o.archived));
+  }
+
+  getOrganizationById(id: string): Organization | undefined {
+    return this.state.organizations.find((o) => o.id === id);
+  }
+
+  createOrganization(org: Organization, memberships: OrganizationMembership[], labels: CustomLabel[]) {
+    this.state.organizations.push(org);
+    this.state.memberships.push(...memberships);
+    this.state.customLabels.push(...labels);
+    this.persist();
+  }
+
+  updateOrganization(id: string, patch: Partial<Organization>): Organization | undefined {
+    const org = this.getOrganizationById(id);
+    if (!org) return undefined;
+    Object.assign(org, patch, { updatedAt: new Date().toISOString() });
+    this.persist();
+    return org;
+  }
+
+  // --- Contacts & Conversations ---
+  getConversationsForOrg(organizationId: string): Conversation[] {
+    return this.state.conversations.filter((c) => c.organizationId === organizationId);
+  }
+
+  getConversationById(id: string): Conversation | undefined {
+    return this.state.conversations.find((c) => c.id === id);
+  }
+
+  createConversation(contact: Contact, conversation: Conversation) {
+    this.state.contacts.push(contact);
+    this.state.conversations.unshift(conversation);
+    this.persist();
+  }
+
+  updateConversation(id: string, patch: Partial<Conversation>): Conversation | undefined {
+    const conv = this.getConversationById(id);
+    if (!conv) return undefined;
+    Object.assign(conv, patch, { updatedAt: new Date().toISOString() });
+    const contact = this.state.contacts.find((c) => c.id === conv.contactId);
+    if (contact) {
+      if (patch.name !== undefined) contact.name = patch.name;
+      if (patch.phone !== undefined) contact.phone = patch.phone;
+      if (patch.kind !== undefined) contact.kind = patch.kind;
+      contact.updatedAt = new Date().toISOString();
+    }
+    this.persist();
+    return conv;
+  }
+
+  // --- Messages ---
+  getMessagesForConversation(conversationId: string): Message[] {
+    return this.state.messages.filter((m) => m.conversationId === conversationId);
+  }
+
+  getMessageById(id: string): Message | undefined {
+    return this.state.messages.find((m) => m.id === id);
+  }
+
+  addMessage(msg: Message) {
+    this.state.messages.push(msg);
+    this.persist();
+  }
+
+  removeTransferNotificationsForConversation(conversationId: string) {
+    this.state.messages = this.state.messages.filter(
+      (m) => !(m.conversationId === conversationId && m.direction === 'sys' && m.systemType === 'transfer')
+    );
+    this.persist();
+  }
+
+  setPinnedMessage(conversationId: string, messageId: string | null) {
+    for (const m of this.state.messages) {
+      if (m.conversationId === conversationId) {
+        m.pinned = messageId !== null && m.id === messageId;
+      }
+    }
+    const conv = this.getConversationById(conversationId);
+    if (conv) {
+      conv.pinnedMessageId = messageId;
+      conv.updatedAt = new Date().toISOString();
+    }
+    this.persist();
+  }
+
+  // --- Media ---
+  addMedia(media: MediaAttachment) {
+    this.state.media.push(media);
+    this.persist();
+  }
+
+  getMediaById(id: string): MediaAttachment | undefined {
+    return this.state.media.find((m) => m.id === id);
+  }
+
+  // --- Transfers ---
+  getPendingTransferForConversation(conversationId: string): TransferRequest | undefined {
+    return this.state.transferRequests.find((t) => t.conversationId === conversationId && t.status === 'pending');
+  }
+
+  getPendingTransfersForOrg(organizationId: string): TransferRequest[] {
+    return this.state.transferRequests.filter((t) => t.organizationId === organizationId && t.status === 'pending');
+  }
+
+  getAllPendingTransfers(): TransferRequest[] {
+    return this.state.transferRequests.filter((t) => t.status === 'pending');
+  }
+
+  getTransferById(id: string): TransferRequest | undefined {
+    return this.state.transferRequests.find((t) => t.id === id);
+  }
+
+  addTransferRequest(req: TransferRequest) {
+    this.state.transferRequests.push(req);
+    this.persist();
+  }
+
+  updateTransferRequest(id: string, patch: Partial<TransferRequest>): TransferRequest | undefined {
+    const t = this.getTransferById(id);
+    if (!t) return undefined;
+    Object.assign(t, patch);
+    this.persist();
+    return t;
+  }
+
+  addTransferAudit(record: TransferAuditRecord) {
+    this.state.transferAuditHistory.unshift(record);
+    this.persist();
+  }
+
+  getTransferAuditForConversation(conversationId: string): TransferAuditRecord[] {
+    return this.state.transferAuditHistory.filter((r) => r.conversationId === conversationId);
+  }
+
+  // --- Labels & Quick Replies ---
+  getLabelsForOrg(organizationId: string): CustomLabel[] {
+    return this.state.customLabels.filter((l) => l.organizationId === organizationId);
+  }
+
+  getQuickRepliesForOrg(organizationId: string): QuickReply[] {
+    return this.state.quickReplies.filter((q) => q.organizationId === organizationId);
+  }
+
+  replaceQuickRepliesForOrg(organizationId: string, replies: QuickReply[]) {
+    this.state.quickReplies = this.state.quickReplies
+      .filter((q) => q.organizationId !== organizationId)
+      .concat(replies);
+    this.persist();
+  }
+
+  // --- Emoji Preferences ---
+  getEmojiPrefs(userId: string): EmojiPreferences {
+    let pref = this.state.emojiPreferences.find((p) => p.userId === userId);
+    if (!pref) {
+      pref = {
+        userId,
+        recent: ['👍', '✅', '🙏', '😊'],
+        frequent: { '👍': 2, '✅': 2 },
+        favorites: ['✅', '👍'],
+        skinTone: '',
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.emojiPreferences.push(pref);
+      this.persist();
+    }
+    return pref;
+  }
+
+  updateEmojiPrefs(userId: string, patch: Partial<EmojiPreferences>): EmojiPreferences {
+    const pref = this.getEmojiPrefs(userId);
+    Object.assign(pref, patch, { updatedAt: new Date().toISOString() });
+    this.persist();
+    return pref;
+  }
+
+  // --- Stickers & Packs ---
+  getStickerPacksForUser(userId: string): StickerPack[] {
+    return this.state.stickerPacks.filter((p) => p.source === 'builtin' || p.userId === userId);
+  }
+
+  getStickerPackById(id: string): StickerPack | undefined {
+    return this.state.stickerPacks.find((p) => p.id === id);
+  }
+
+  addStickerPack(pack: StickerPack) {
+    this.state.stickerPacks.push(pack);
+    this.persist();
+  }
+
+  updateStickerPack(id: string, patch: Partial<StickerPack>): StickerPack | undefined {
+    const pack = this.getStickerPackById(id);
+    if (!pack) return undefined;
+    Object.assign(pack, patch, { updatedAt: new Date().toISOString() });
+    this.persist();
+    return pack;
+  }
+
+  deleteStickerPack(id: string) {
+    this.state.stickerPacks = this.state.stickerPacks.filter((p) => p.id !== id);
+    this.state.stickers = this.state.stickers.filter((s) => s.packId !== id);
+    this.persist();
+  }
+
+  getStickersForUser(userId: string): Sticker[] {
+    const packIds = new Set(this.getStickerPacksForUser(userId).map((p) => p.id));
+    return this.state.stickers.filter((s) => packIds.has(s.packId) || s.userId === userId);
+  }
+
+  getStickerById(id: string): Sticker | undefined {
+    return this.state.stickers.find((s) => s.id === id);
+  }
+
+  addSticker(sticker: Sticker) {
+    this.state.stickers.unshift(sticker);
+    this.persist();
+  }
+
+  updateSticker(id: string, patch: Partial<Sticker>): Sticker | undefined {
+    const s = this.getStickerById(id);
+    if (!s) return undefined;
+    Object.assign(s, patch);
+    this.persist();
+    return s;
+  }
+
+  deleteSticker(id: string) {
+    this.state.stickers = this.state.stickers.filter((s) => s.id !== id);
+    for (const st of this.state.userStickerStates) {
+      st.favoriteIds = st.favoriteIds.filter((f) => f !== id);
+      st.recentIds = st.recentIds.filter((r) => r !== id);
+    }
+    this.persist();
+  }
+
+  getUserStickerState(userId: string): UserStickerState {
+    let st = this.state.userStickerStates.find((s) => s.userId === userId);
+    if (!st) {
+      st = {
+        userId,
+        favoriteIds: ['stk_1'],
+        recentIds: ['stk_1'],
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.userStickerStates.push(st);
+      this.persist();
+    }
+    return st;
+  }
+
+  updateUserStickerState(userId: string, patch: Partial<UserStickerState>): UserStickerState {
+    const st = this.getUserStickerState(userId);
+    Object.assign(st, patch, { updatedAt: new Date().toISOString() });
+    this.persist();
+    return st;
+  }
+
+  // --- Broadcasts ---
+  getBroadcastsForOrg(organizationId: string): Broadcast[] {
+    return this.state.broadcasts.filter((b) => b.organizationId === organizationId);
+  }
+
+  addBroadcast(bc: Broadcast) {
+    this.state.broadcasts.unshift(bc);
+    this.persist();
+  }
+
+  // --- User Preferences ---
+  getUserPreferences(userId: string): UserPreferences {
+    let pref = this.state.userPreferences.find((p) => p.userId === userId);
+    if (!pref) {
+      pref = { userId, theme: 'system', updatedAt: new Date().toISOString() };
+      this.state.userPreferences.push(pref);
+      this.persist();
+    }
+    return pref;
+  }
+
+  updateUserPreferences(userId: string, patch: Partial<UserPreferences>): UserPreferences {
+    const pref = this.getUserPreferences(userId);
+    Object.assign(pref, patch, { updatedAt: new Date().toISOString() });
+    this.persist();
+    return pref;
+  }
+
+  // --- Webhook Deduplication ---
+  hasProcessedWebhook(eventId: string): boolean {
+    return this.state.processedWebhookIds.includes(eventId);
+  }
+
+  markWebhookProcessed(eventId: string) {
+    this.state.processedWebhookIds.push(eventId);
+    if (this.state.processedWebhookIds.length > 5000) {
+      this.state.processedWebhookIds.splice(0, 1000);
+    }
+    this.persist();
+  }
+}

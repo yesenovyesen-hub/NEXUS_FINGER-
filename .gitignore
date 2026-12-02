@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Build outputs
+dist/
+client/dist/
+server/dist/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Local runtime data & uploaded media
+server/data/
+server/uploads/
+*.db
+*.db-wal
+*.db-shm
+
+# Logs & caches
+*.log
+.vite/
+.wrangler/
+coverage/
+tsconfig.tsbuildinfo
+.DS_Store
+Thumbs.db
+
+# Private recovered prototypes and audit artifacts
+recovered/
+.audit/
+.env.*
+!.env.example
+!client/.env.demo
+*.tmp
