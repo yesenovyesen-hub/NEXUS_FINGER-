@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Download, Maximize2, Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX } from 'lucide-react';
-import { resolveAssetUrl } from '../api/client';
+import { resolveAssetUrl, resolveDownloadUrl } from '../api/client';
 
 interface VideoMessagePlayerProps {
   src: string;
@@ -22,7 +22,7 @@ export const VideoMessagePlayer: React.FC<VideoMessagePlayerProps> = ({ src, fil
   const [duration, setDuration] = useState(initialDuration || 0);
 
   const resolvedSrc = resolveAssetUrl(src);
-  const downloadHref = resolvedSrc.includes('?') ? `${resolvedSrc}&download=1` : `${resolvedSrc}?download=1`;
+  const downloadHref = resolveDownloadUrl(src);
 
   const togglePlay = () => {
     const v = videoRef.current;

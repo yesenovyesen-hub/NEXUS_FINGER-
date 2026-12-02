@@ -566,6 +566,10 @@ export function createNexusApp(deps: {
         res.status(404).json({ error: 'Стикер не найден.' });
         return;
       }
+      if (!store.getStickersForUser(req.user!.id).some((s) => s.id === foundSticker.id)) {
+        res.status(403).json({ error: 'Нет доступа к личному стикеру другого пользователя.' });
+        return;
+      }
       sticker = foundSticker;
       // Track recent sticker usage
       const stState = store.getUserStickerState(req.user!.id);
@@ -593,6 +597,7 @@ export function createNexusApp(deps: {
       stickerId: sticker?.id ?? null,
       stickerUrl: sticker?.url ?? null,
       stickerAnimated: sticker?.isAnimated ?? false,
+      stickerMimeType: sticker?.mimeType ?? null,
       deliveryStatus: waResult.deliveryStatus,
       createdAt: nowIso,
       timeLabel,
@@ -815,6 +820,7 @@ export function createNexusApp(deps: {
         stickerId: srcMsg.stickerId ?? null,
         stickerUrl: srcMsg.stickerUrl ?? null,
         stickerAnimated: srcMsg.stickerAnimated ?? false,
+        stickerMimeType: srcMsg.stickerMimeType ?? null,
         forwarded: true,
         deliveryStatus: whatsapp.getStatus().configured ? 'sent' : 'local_simulated',
         createdAt: nowIso,
@@ -1330,7 +1336,10 @@ export function createNexusApp(deps: {
       return;
     }
     const pack = store.getStickerPackById(sticker.packId);
-    if (pack?.source !== 'builtin' && sticker.userId !== req.user!.id) {
+    const visibleInConversation = store.getOrganizationsForUser(req.user!.id, true).some((org) =>
+      store.getConversationsForOrg(org.id).some((c) => store.getMessagesForConversation(c.id).some((m) => m.stickerId === sticker.id))
+    );
+    if (pack?.source !== 'builtin' && sticker.userId !== req.user!.id && !visibleInConversation) {
       res.status(403).json({ error: 'Нет доступа к личному стикеру другого пользователя.' });
       return;
     }

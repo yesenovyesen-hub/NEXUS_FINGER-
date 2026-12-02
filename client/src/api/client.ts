@@ -51,6 +51,12 @@ export function resolveAssetUrl(url: string | null | undefined): string {
   return `${full}${sep}token=${encodeURIComponent(token)}`;
 }
 
+export function resolveDownloadUrl(url: string): string {
+  const resolved = resolveAssetUrl(url);
+  if (resolved.startsWith('data:') || resolved.startsWith('blob:')) return resolved;
+  return `${resolved}${resolved.includes('?') ? '&' : '?'}download=1`;
+}
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (import.meta.env.VITE_PUBLIC_DEMO === 'true') {
     const { demoRequest } = await import('../demo/runtime');

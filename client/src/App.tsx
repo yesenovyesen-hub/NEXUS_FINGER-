@@ -30,7 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { api, connectRealtime, getStoredToken, resolveAssetUrl, setStoredToken } from './api/client';
+import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, setStoredToken } from './api/client';
 import { PublicDemoNotice } from './components/PublicDemoNotice';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
 import { EmojiStickerPicker } from './components/EmojiStickerPicker';
@@ -1414,7 +1414,7 @@ export function App() {
                       )}
 
                       {m.stickerUrl &&
-                        (m.stickerAnimated || m.stickerUrl.endsWith('.webm') ? (
+                        (m.stickerMimeType?.startsWith('video/') || m.stickerUrl.startsWith('data:video/') || m.stickerUrl.endsWith('.webm') || stickers.find((s) => s.id === m.stickerId)?.mimeType.startsWith('video/') ? (
                           <video
                             src={resolveAssetUrl(m.stickerUrl)}
                             className="nx-sticker-img"
@@ -1455,7 +1455,7 @@ export function App() {
                             </div>
                           </div>
                           <a
-                            href={`${resolveAssetUrl(m.attachment.url)}&download=1`}
+                            href={resolveDownloadUrl(m.attachment.url)}
                             download={m.attachment.fileName}
                             className="nx-btn nx-btn-sm"
                             style={{ textDecoration: 'none', color: 'var(--ink)' }}
@@ -1545,7 +1545,7 @@ export function App() {
                       </button>
                       {m.attachment && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
                         <a
-                          href={`${resolveAssetUrl(m.attachment.url)}&download=1`}
+                          href={resolveDownloadUrl(m.attachment.url)}
                           download={m.attachment.fileName}
                           className="nx-msg-act-btn"
                           style={{ textDecoration: 'none' }}

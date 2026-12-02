@@ -60,6 +60,7 @@ export interface Message {
   stickerId?: string | null;
   stickerUrl?: string | null;
   stickerAnimated?: boolean;
+  stickerMimeType?: string | null;
   voice?: { durationSeconds: number; url?: string | null } | null;
   forwarded?: boolean;
   pinned?: boolean;

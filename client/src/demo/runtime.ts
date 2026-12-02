@@ -167,13 +167,13 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
       result = { conversation: decorate(c), messages: store.getMessagesForConversation(c.id), pendingTransfer: store.getPendingTransferForConversation(c.id) || null, transferAudit: store.getTransferAuditForConversation(c.id) };
     } else if (action === 'messages' || action === 'incoming') {
       if (action === 'messages' && c.status === 'done') fail('Сначала откройте завершённый диалог', 409);
-      const sticker = store.getStickerById(body.stickerId || '');
+      const sticker = store.getStickersForUser(current().id).find((s) => s.id === body.stickerId);
       if (!body.text?.trim() && !body.attachmentId && !sticker) fail('Введите сообщение');
       const attachment = body.attachmentId ? store.getMediaById(body.attachmentId) : null;
       if (attachment && attachment.organizationId !== c.organizationId) fail('Нет доступа к вложению', 403);
       const reopened = action === 'incoming' && c.status === 'done';
       if (action === 'incoming') store.updateConversation(c.id, { status: 'open', unreadCount: c.unreadCount + 1 });
-      result = { message: addMessage(c, { text: body.text || '', attachment, stickerId: sticker?.id, stickerUrl: sticker?.url, stickerAnimated: sticker?.isAnimated, direction: action === 'incoming' ? 'in' : 'out' }), conversation: c, reopened };
+      result = { message: addMessage(c, { text: body.text || '', attachment, stickerId: sticker?.id, stickerUrl: sticker?.url, stickerAnimated: sticker?.isAnimated, stickerMimeType: sticker?.mimeType, direction: action === 'incoming' ? 'in' : 'out' }), conversation: c, reopened };
     } else if (action === 'complete' || action === 'reopen') {
       store.updateConversation(c.id, { status: action === 'complete' ? 'done' : 'open' });
       result = { conversation: c, message: action === 'complete' ? addMessage(c, { direction: 'sys', systemType: 'status', text: 'Диалог завершён' }) : undefined };
@@ -187,7 +187,7 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
     else if (action === 'forward') {
       const message = store.getMessageById(body.messageId);
       if (!message || message.conversationId !== c.id) fail('Сообщение не найдено', 404);
-      (body.targetConversationIds as string[]).forEach((target) => { const dest = conv(target); if (dest.status !== 'open') fail('Откройте целевой диалог'); addMessage(dest, { text: message!.text, attachment: message!.attachment, stickerUrl: message!.stickerUrl, forwarded: true }); });
+      (body.targetConversationIds as string[]).forEach((target) => { const dest = conv(target); if (dest.status !== 'open') fail('Откройте целевой диалог'); addMessage(dest, { text: message!.text, attachment: message!.attachment, stickerId: message!.stickerId, stickerUrl: message!.stickerUrl, stickerMimeType: message!.stickerMimeType, forwarded: true }); });
       result = { forwardedCount: body.targetConversationIds.length };
     }
     if (method !== 'GET') emit(c.organizationId, 'conversation:updated', { conversation: c });
