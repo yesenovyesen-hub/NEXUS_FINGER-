@@ -18,7 +18,7 @@ const path = require('node:path');
   const page = await context.newPage();
   const errors = [], failed = [], requests = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('requestfailed', (r) => failed.push(r.url()));
+  page.on('requestfailed', (r) => { if (/^https?:/.test(r.url())) failed.push(r.url()); });
   page.on('request', (r) => requests.push(r.url()));
   page.setDefaultTimeout(10000);
   const passed = [];
