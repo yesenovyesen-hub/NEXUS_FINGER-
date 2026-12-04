@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { AsciiAtlas } from './asciiAtlas';
-import { HandParticleData, LEFT_FINGERTIP, RIGHT_FINGERTIP } from './handGeometry';
+import {
+  HandParticleData,
+  LEFT_FINGERTIP,
+  LEFT_WRIST_PIVOT,
+  RIGHT_FINGERTIP,
+  RIGHT_WRIST_PIVOT,
+} from './handGeometry';
 import { TimelineState } from './timeline';
 
 export interface ShockwaveUniform {
@@ -16,7 +22,9 @@ const VERTEX_SHADER = /* glsl */ `
   attribute vec3 aOffset;
   attribute vec3 aNormal;
   attribute vec4 aRandom;
-  attribute vec4 aMeta; // x: handSide (-1/+1), y: armProgress (0..1), z: ao (0..1), w: isDust (0/1)
+  attribute vec4 aMeta;  // x: handSide (-1/+1), y: armProgress (0..1), z: ao (0..1), w: isDust (0/1)
+  attribute vec4 aPivot; // x: fingerPivotX, y: fingerPivotY, z: liveFlexAmp, w: digitPhase
+  attribute float aWristWeight;
 
   uniform float uTime;
   uniform float uCharScale;
@@ -32,12 +40,16 @@ const VERTEX_SHADER = /* glsl */ `
   uniform vec2 uPointerVel;
   uniform float uPointerActive;
 
-  uniform vec4 uShock0; // xy: world center, z: radius/age, w: strength
+  uniform vec4 uShock0;
   uniform vec4 uShock1;
   uniform vec4 uShock2;
 
   uniform vec3 uLeftTip;
   uniform vec3 uRightTip;
+  uniform vec2 uLeftWrist;
+  uniform vec2 uRightWrist;
+  uniform float uWorldOffsetY;
+  uniform vec3 uCorePos;
 
   varying vec2 vUv;
   varying float vLuminance;
@@ -45,7 +57,6 @@ const VERTEX_SHADER = /* glsl */ `
   varying float vGlyphIndex;
   varying float vHotGlow;
 
-  // Compact 3D hash-based smooth noise for organic curl-like turbulence
   vec3 hash33(vec3 p) {
     p = fract(p * vec3(443.8975, 397.2973, 491.1871));
     p += dot(p.zxy, p.yxz + 19.19);
@@ -84,41 +95,73 @@ const VERTEX_SHADER = /* glsl */ `
     float push = ring * shock.w * 0.72;
     pos.xy += dir * push;
     pos.z += ring * shock.w * 0.55;
-    energyBoost += ring * shock.w * 1.15;
+    energyBoost += ring * shock.w * 0.95;
   }
 
   void main() {
     vUv = uv;
 
-    float handSide = aMeta.x;    // -1 left, +1 right
+    float handSide = aMeta.x;    // -1 left (Adam), +1 right (God)
     float armProg = aMeta.y;     // 0 wrist -> 1 fingertip
     float ao = aMeta.z;
     float isDust = aMeta.w;
 
-    vec3 basePos = aOffset;
+    vec3 localBase = aOffset;
     vec3 norm = normalize(aNormal);
 
-    // 1. Hand reaching translation (hands glide in from edges toward fingertips)
-    float slideOffset = (1.0 - uReach) * 2.85 * handSide;
+    // 1. Subtle living anatomical micro-motion (out-of-phase finger curls & supple wrist sway)
+    if (isDust < 0.5) {
+      float fWave = sin(uTime * 1.08 + aPivot.w + handSide * 0.7) * 0.65
+                  + sin(uTime * 0.63 + aPivot.w * 1.7 - handSide) * 0.35;
+      float fingerAngle = fWave * aPivot.z * uReach;
+      if (abs(fingerAngle) > 0.0001) {
+        vec2 relF = localBase.xy - aPivot.xy;
+        float cf = cos(fingerAngle);
+        float sf = sin(fingerAngle);
+        localBase.xy = aPivot.xy + vec2(relF.x * cf - relF.y * sf, relF.x * sf + relF.y * cf);
+        norm.xy = vec2(norm.x * cf - norm.y * sf, norm.x * sf + norm.y * cf);
+      }
+
+      // Asynchronous gentle wrist breathing (non-mirrored frequencies)
+      float wristFreq = handSide < 0.0 ? 0.78 : 0.91;
+      float wristAngle = (sin(uTime * wristFreq + handSide * 1.4) * 0.022
+                       + sin(uTime * 0.42 + handSide) * 0.010) * aWristWeight;
+      vec2 wPivot = handSide < 0.0 ? uLeftWrist : uRightWrist;
+      vec2 relW = localBase.xy - wPivot;
+      float cw = cos(wristAngle);
+      float sw = sin(wristAngle);
+      localBase.xy = wPivot + vec2(relW.x * cw - relW.y * sw, relW.x * sw + relW.y * cw);
+      norm.xy = vec2(norm.x * cw - norm.y * sw, norm.x * sw + norm.y * cw);
+
+      // Subtle organic liquid-platinum particle flow along skin surface
+      float flowDrift = sin(uTime * 1.45 - armProg * 7.5 + aRandom.y * 6.283);
+      localBase.xy += vec2(-handSide * 0.012, 0.008 * flowDrift) * armProg;
+      localBase.z += cos(uTime * 1.15 - armProg * 5.0 + aRandom.x * 6.283) * 0.025;
+    }
+
+    vec3 basePos = localBase;
+
+    // 2. Hand reaching translation (hands glide smoothly in from OUTSIDE left & right screen edges!)
+    float slideOffset = (1.0 - uReach) * 4.65 * handSide;
     basePos.x += slideOffset;
+    basePos.y += uWorldOffsetY;
 
-    // Gentle organic Renaissance breathing & subtle finger float
-    float breath = sin(uTime * 1.05 + handSide * 1.2) * 0.055;
-    float waveY = sin(uTime * 1.35 + armProg * 3.2 + handSide) * 0.025 * armProg;
+    // Gentle organic Renaissance breathing (asynchronous between left & right hands)
+    float breath = sin(uTime * (handSide < 0.0 ? 0.96 : 1.08) + handSide * 1.35) * 0.062;
+    float waveY = sin(uTime * 1.28 + armProg * 3.0 + handSide) * 0.028 * armProg;
     basePos.y += breath + waveY;
-    basePos.z += cos(uTime * 0.85 + armProg * 2.0) * 0.04;
+    basePos.z += cos(uTime * 0.82 + armProg * 2.2) * 0.045;
 
-    // Dust particles gently drift around the silhouette
     if (isDust > 0.5) {
       vec3 drift = vec3(
-        sin(uTime * 0.7 + aRandom.x * 6.283),
-        cos(uTime * 0.6 + aRandom.y * 6.283) + 0.15 * sin(uTime * 0.4 + aRandom.z * 6.28),
-        sin(uTime * 0.5 + aRandom.w * 6.283)
-      ) * 0.16;
+        sin(uTime * 0.72 + aRandom.x * 6.283),
+        cos(uTime * 0.62 + aRandom.y * 6.283) + 0.16 * sin(uTime * 0.42 + aRandom.z * 6.28),
+        sin(uTime * 0.52 + aRandom.w * 6.283)
+      ) * 0.18;
       basePos += drift;
     }
 
-    // 2. Particle Assembly (staggered convergence from scattered cloud into ASCII grid)
+    // 3. Particle Assembly (staggered convergence from swirling platinum cloud)
     float localAssemble = clamp((uAssembly * 1.35) - (1.0 - armProg) * 0.25 - aRandom.x * 0.22, 0.0, 1.0);
     localAssemble = localAssemble * localAssemble * (3.0 - 2.0 * localAssemble);
     float scatterAmt = 1.0 - localAssemble;
@@ -129,14 +172,13 @@ const VERTEX_SHADER = /* glsl */ `
       (aRandom.z - 0.5) * 2.2
     ));
     vec3 pos = basePos + scatterDir * scatterAmt * (2.6 + aRandom.w * 3.8);
-    // Subtle swirl while assembling
     float swirlAngle = scatterAmt * (aRandom.w - 0.5) * 2.4;
     float cs = cos(swirlAngle);
     float sn = sin(swirlAngle);
     vec2 relCenter = pos.xy - basePos.xy;
     pos.xy = basePos.xy + vec2(relCenter.x * cs - relCenter.y * sn, relCenter.x * sn + relCenter.y * cs);
 
-    // 3. Interactive Pointer Repulsion & Swirl
+    // 4. Interactive Pointer Repulsion & Swirl
     float pointerBoost = 0.0;
     if (uPointerActive > 0.001) {
       vec2 toPtr = pos.xy - uPointerPos.xy;
@@ -150,105 +192,96 @@ const VERTEX_SHADER = /* glsl */ `
         pos.xy += tangent * influence * 0.16 * (aRandom.z - 0.5) * 2.0;
         pos.xy += uPointerVel * influence * 0.22;
         pos.z += influence * 0.35;
-        pointerBoost = influence * 0.65;
+        pointerBoost = influence * 0.55;
       }
     }
 
-    // 4. Click / Tap Energy Shockwaves
+    // 5. Energy Shockwaves
     float shockBoost = 0.0;
     applyShockwave(uShock0, pos, shockBoost);
     applyShockwave(uShock1, pos, shockBoost);
     applyShockwave(uShock2, pos, shockBoost);
 
-    // 5. Cinematic Center-Outward Disintegration (matching 00:16 of reference video)
+    // 6. Center-Outward Dissolution (in local hand space for seamless loop)
     float disProg = 0.0;
     float disSpark = 0.0;
     if (uDisintegrate > 0.001) {
-      float distFromCenter = length(basePos.xy);
-      // Fingertips near center shatter first, wave sweeps outward across palms & wrists
+      float distFromCenter = length(aOffset.xy);
       float delay = clamp(distFromCenter / 10.5, 0.0, 0.65) + aRandom.y * 0.18;
       disProg = clamp((uDisintegrate * 1.48) - delay, 0.0, 1.0);
       float disEase = disProg * disProg;
 
       vec3 outDir = normalize(vec3(
-        basePos.x * 0.45 + (aRandom.x - 0.5) * 1.8,
-        basePos.y * 0.55 + (aRandom.y - 0.5) * 1.8,
+        aOffset.x * 0.45 + (aRandom.x - 0.5) * 1.8,
+        aOffset.y * 0.55 + (aRandom.y - 0.35) * 1.8,
         (aRandom.z - 0.35) * 2.2
       ));
-      vec3 curl = smoothNoise3(basePos * 0.55 + vec3(uTime * 0.65));
+      vec3 curl = smoothNoise3(aOffset * 0.55 + vec3(uTime * 0.65));
       pos += (outDir * 3.4 + curl * 2.6) * disEase;
 
-      // Intense white-gold spark flare right as particles break loose
-      disSpark = sin(clamp(disProg * 2.2, 0.0, 1.0) * 3.14159) * (0.65 + aRandom.w * 0.9);
+      disSpark = sin(clamp(disProg * 2.2, 0.0, 1.0) * 3.14159) * (0.55 + aRandom.w * 0.75);
     }
 
-    // 6. Physically-inspired 3D Anatomical Lighting
-    vec3 keyLightDir = normalize(vec3(0.05, 0.68, 0.73));
+    // 7. Sculptural 3D Platinum-Silver Anatomical Lighting
+    vec3 keyLightDir = normalize(vec3(0.06, 0.68, 0.73));
     float ndlKey = max(dot(norm, keyLightDir), 0.0);
 
-    // Core energy point light at (0, 0.06, 0.5)
-    vec3 corePos = vec3(0.0, 0.06, 0.55);
-    vec3 toCore = corePos - pos;
+    vec3 toCore = uCorePos - pos;
     float coreDist = length(toCore);
     vec3 coreDir = toCore / max(coreDist, 0.001);
     float ndlCore = max(dot(norm, coreDir), 0.0);
-    float coreAtten = 1.0 / (1.0 + 0.14 * coreDist * coreDist);
-    float corePower = (0.55 + 0.95 * uEnergyBridge + 1.4 * uIgnitionBurst) * coreAtten;
+    float coreAtten = 1.0 / (1.0 + 0.15 * coreDist * coreDist);
+    float corePower = (0.48 + 0.72 * uEnergyBridge + 0.95 * uIgnitionBurst) * coreAtten;
 
-    // View-space Fresnel rim light (gives iconic glowing gold silhouette contours)
     vec3 viewDir = normalize(cameraPosition - pos);
-    float fresnel = pow(1.0 - max(dot(norm, viewDir), 0.0), 2.3);
+    float fresnel = pow(1.0 - max(dot(norm, viewDir), 0.0), 2.4);
 
-    // Fingertip proximity glow (intense golden-white spark at reaching tips)
-    float tipDistL = length(pos - (uLeftTip + vec3((1.0 - uReach) * -2.85, breath, 0.0)));
-    float tipDistR = length(pos - (uRightTip + vec3((1.0 - uReach) * 2.85, breath, 0.0)));
+    float tipDistL = length(pos - (uLeftTip + vec3((1.0 - uReach) * -4.65, uWorldOffsetY + breath, 0.0)));
+    float tipDistR = length(pos - (uRightTip + vec3((1.0 - uReach) * 4.65, uWorldOffsetY + breath, 0.0)));
     float tipDist = min(tipDistL, tipDistR);
-    float tipGlow = exp(-tipDist * tipDist * 2.4) * (0.55 + 0.95 * uEnergyBridge + 1.2 * uIgnitionBurst);
+    float tipGlow = exp(-tipDist * tipDist * 2.5) * (0.42 + 0.72 * uEnergyBridge + 0.85 * uIgnitionBurst);
 
-    // Energy pulse traveling wrist (0) -> fingertip (1)
-    float pulseBand = exp(-pow((armProg - uPulseWave) / 0.11, 2.0));
-    float pulseGlow = pulseBand * (0.28 + 0.42 * uEnergyBridge) * (1.0 - isDust * 0.6);
+    // Living energy current flowing continuously along the arms toward fingertips
+    float pulseBand = exp(-pow((armProg - uPulseWave) / 0.12, 2.0));
+    float pulseGlow = pulseBand * (0.24 + 0.34 * uEnergyBridge) * (1.0 - isDust * 0.6);
+    float surfaceFlow = (0.5 + 0.5 * sin(armProg * 12.0 - uTime * 2.15 + aOffset.y * 1.4)) * 0.085;
 
-    // Subtle specular highlight along raised knuckles & dorsal surfaces
     vec3 halfVec = normalize(keyLightDir + viewDir);
-    float spec = pow(max(dot(norm, halfVec), 0.0), 14.0) * 0.55;
+    float spec = pow(max(dot(norm, halfVec), 0.0), 16.0) * 0.48;
 
-    float lum = (0.14 + ndlKey * 0.68 + spec) * ao
-              + ndlCore * corePower * 0.95
-              + fresnel * 0.42
-              + tipGlow * 0.95
+    float lum = (0.22 + ndlKey * 0.64 + spec + surfaceFlow) * ao
+              + ndlCore * corePower * 0.78
+              + fresnel * 0.34
+              + tipGlow * 0.72
               + pulseGlow
-              + pointerBoost * 0.55
-              + shockBoost * 0.75
-              + disSpark * 0.95;
+              + pointerBoost * 0.45
+              + shockBoost * 0.60
+              + disSpark * 0.75;
 
-    // Soften far wrist edge so forearms emerge seamlessly from pure black
     float wristFade = smoothstep(0.0, 0.18, armProg);
-    lum *= mix(0.28, 1.0, wristFade);
+    lum *= mix(0.32, 1.0, wristFade);
 
     if (isDust > 0.5) {
       float twinkle = 0.5 + 0.5 * sin(uTime * (2.2 + aRandom.x * 3.0) + aRandom.y * 20.0);
-      lum = (0.22 + 0.55 * twinkle + tipGlow * 0.6 + disSpark * 0.8) * (0.45 + 0.55 * uEnergyBridge);
+      lum = (0.24 + 0.48 * twinkle + tipGlow * 0.5 + disSpark * 0.65) * (0.48 + 0.52 * uEnergyBridge);
     }
 
-    vLuminance = clamp(lum, 0.0, 2.2);
-    vHotGlow = clamp(tipGlow + pulseGlow * 0.75 + shockBoost + disSpark + uIgnitionBurst * coreAtten * 1.4, 0.0, 2.0);
+    vLuminance = clamp(lum, 0.0, 1.65);
+    vHotGlow = clamp(tipGlow + pulseGlow * 0.65 + shockBoost + disSpark + uIgnitionBurst * coreAtten * 0.9, 0.0, 1.4);
 
-    // Dynamic ASCII glyph selection mapped from surface luminance + live subtle character mutation
-    float mutateRate = 1.6 + aRandom.z * 4.5 + (pulseGlow + shockBoost + disSpark) * 8.0;
-    float mutateStep = floor(uTime * mutateRate + aRandom.w * 37.0);
-    float jitter = (fract(sin(mutateStep * 127.1 + aRandom.x * 311.7) * 43758.5453) - 0.5) * 6.0;
-    float baseGlyph = clamp(vLuminance * 0.82, 0.02, 0.99) * 61.0 + 2.0;
+    // Organic flowing ASCII character evolution across hands
+    float mutateRate = 1.4 + aRandom.z * 3.8 + (pulseGlow + shockBoost + disSpark) * 6.5;
+    float mutateStep = floor(uTime * mutateRate + armProg * 6.0 + aRandom.w * 37.0);
+    float jitter = (fract(sin(mutateStep * 127.1 + aRandom.x * 311.7) * 43758.5453) - 0.5) * 5.5;
+    float baseGlyph = clamp(vLuminance * 0.80, 0.03, 0.99) * 61.0 + 2.0;
     vGlyphIndex = clamp(floor(baseGlyph + jitter), 1.0, 63.0);
 
-    // Alpha visibility
     float assembleFade = smoothstep(0.0, 0.35, localAssemble);
     float disFade = 1.0 - smoothstep(0.58, 1.0, disProg);
-    float dustScale = isDust > 0.5 ? 0.68 : 1.0;
-    vAlpha = uGlobalAlpha * assembleFade * disFade * (isDust > 0.5 ? 0.65 : 1.0) * smoothstep(0.02, 0.14, vLuminance);
+    float dustScale = isDust > 0.5 ? 0.66 : 1.0;
+    vAlpha = uGlobalAlpha * assembleFade * disFade * (isDust > 0.5 ? 0.58 : 1.0) * smoothstep(0.02, 0.14, vLuminance);
 
-    // Camera-facing billboard quad with tall monospace aspect ratio (0.68 : 1.0)
-    float scaleBoost = 1.0 + tipGlow * 0.18 + shockBoost * 0.22 + disSpark * 0.32 - disProg * 0.25;
+    float scaleBoost = 1.0 + tipGlow * 0.14 + shockBoost * 0.18 + disSpark * 0.26 - disProg * 0.25;
     vec2 quadSize = vec2(uCharScale * 0.68, uCharScale * 1.0) * dustScale * max(scaleBoost, 0.35);
 
     vec4 mvCenter = modelViewMatrix * vec4(pos, 1.0);
@@ -278,7 +311,6 @@ const FRAGMENT_SHADER = /* glsl */ `
     float col = mod(idx, uAtlasCols);
     float row = floor(idx / uAtlasCols);
 
-    // Slight inset avoids atlas cell bleeding
     vec2 insetUv = vUv * 0.88 + 0.06;
     vec2 atlasUv = vec2(
       (col + insetUv.x) / uAtlasCols,
@@ -288,20 +320,21 @@ const FRAGMENT_SHADER = /* glsl */ `
     float glyphMask = texture2D(uAtlas, atlasUv).a;
     if (glyphMask < 0.08) discard;
 
-    // Warm Renaissance gold palette: rich bronze -> warm amber -> luminous gold -> white-gold
-    vec3 cBronze    = vec3(0.42, 0.19, 0.04);
-    vec3 cAmber     = vec3(0.88, 0.50, 0.14);
-    vec3 cGold      = vec3(1.00, 0.78, 0.38);
-    vec3 cWhiteGold = vec3(1.00, 0.96, 0.84);
+    // Premium Monochromatic Platinum-White & Silver Palette:
+    // Shadows #454B55 -> Midtones #A0A8B3 -> Primary #E5E7EB -> Highlights #FFFFFF
+    vec3 cShadow    = vec3(0.271, 0.294, 0.333);
+    vec3 cMidtone   = vec3(0.627, 0.659, 0.702);
+    vec3 cPrimary   = vec3(0.898, 0.906, 0.922);
+    vec3 cHighlight = vec3(1.000, 1.000, 1.000);
 
-    float t = clamp(vLuminance * 1.15, 0.0, 1.7);
-    vec3 color = mix(cBronze, cAmber, smoothstep(0.04, 0.44, t));
-    color = mix(color, cGold, smoothstep(0.38, 0.88, t));
-    color = mix(color, cWhiteGold, smoothstep(0.82, 1.42, t));
+    float t = clamp(vLuminance * 1.06, 0.0, 1.55);
+    vec3 color = mix(cShadow, cMidtone, smoothstep(0.08, 0.44, t));
+    color = mix(color, cPrimary, smoothstep(0.40, 0.86, t));
+    color = mix(color, cHighlight, smoothstep(0.82, 1.28, t));
 
-    // Hot white-gold boost for fingertips, energy pulses, shockwaves, and disintegration sparks
-    color = mix(color, vec3(1.0, 0.98, 0.88), clamp(vHotGlow * 0.55, 0.0, 0.88));
-    color *= (1.08 + vHotGlow * 0.82);
+    // Restrained crisp platinum lift for fingertips, pulses & sparks (no overexposed blowout)
+    color = mix(color, cHighlight, clamp(vHotGlow * 0.48, 0.0, 0.82));
+    color *= (1.02 + vHotGlow * 0.36);
 
     float finalAlpha = glyphMask * vAlpha;
     gl_FragColor = vec4(color * finalAlpha, finalAlpha);
@@ -337,9 +370,10 @@ export function createAsciiHands(
   geometry.setAttribute('aNormal', new THREE.InstancedBufferAttribute(data.normals, 3));
   geometry.setAttribute('aRandom', new THREE.InstancedBufferAttribute(data.randoms, 4));
   geometry.setAttribute('aMeta', new THREE.InstancedBufferAttribute(data.meta, 4));
+  geometry.setAttribute('aPivot', new THREE.InstancedBufferAttribute(data.pivots, 4));
+  geometry.setAttribute('aWristWeight', new THREE.InstancedBufferAttribute(data.wristWeights, 1));
 
-  // Large bounding sphere so instanced GPU displacements are never clipped
-  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 24);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 48);
   basePlane.dispose();
 
   const uniforms = {
@@ -363,6 +397,10 @@ export function createAsciiHands(
     uShock2: { value: new THREE.Vector4(0, 0, 0, 0) },
     uLeftTip: { value: LEFT_FINGERTIP.clone() },
     uRightTip: { value: RIGHT_FINGERTIP.clone() },
+    uLeftWrist: { value: new THREE.Vector2(LEFT_WRIST_PIVOT[0], LEFT_WRIST_PIVOT[1]) },
+    uRightWrist: { value: new THREE.Vector2(RIGHT_WRIST_PIVOT[0], RIGHT_WRIST_PIVOT[1]) },
+    uWorldOffsetY: { value: 0 },
+    uCorePos: { value: new THREE.Vector3(0, 0.06, 0.55) },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -386,6 +424,9 @@ export function createAsciiHands(
     pointerActive: number,
     shockwaves: ShockwaveUniform[],
   ) => {
+    mesh.visible = timeline.globalAlpha > 0.002;
+    if (!mesh.visible) return;
+
     uniforms.uTime.value = time;
     uniforms.uAssembly.value = timeline.assembly;
     uniforms.uReach.value = timeline.reach;
@@ -394,6 +435,8 @@ export function createAsciiHands(
     uniforms.uDisintegrate.value = timeline.disintegrate;
     uniforms.uGlobalAlpha.value = timeline.globalAlpha;
     uniforms.uPulseWave.value = timeline.pulseWave;
+    uniforms.uWorldOffsetY.value = timeline.creationOffsetY;
+    uniforms.uCorePos.value.set(0, timeline.nexusY + 0.06, 0.55);
 
     uniforms.uPointerPos.value.copy(pointerPos);
     uniforms.uPointerVel.value.copy(pointerVel);

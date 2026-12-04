@@ -23,21 +23,21 @@ function createNexusWordmarkTexture(): THREE.CanvasTexture {
   const startX = width * 0.5 - ((letters.length - 1) * spacing) * 0.5;
   const cy = height * 0.52;
 
-  // Soft warm gold outer glow pass
+  // Soft silver-platinum outer glow pass (restrained, no blowout)
   ctx.save();
-  ctx.shadowColor = 'rgba(255, 198, 108, 0.95)';
-  ctx.shadowBlur = 42;
-  ctx.fillStyle = '#ffd999';
+  ctx.shadowColor = 'rgba(229, 231, 235, 0.72)';
+  ctx.shadowBlur = 32;
+  ctx.fillStyle = '#e5e7eb';
   for (let i = 0; i < letters.length; i++) {
     ctx.fillText(letters[i], startX + i * spacing, cy);
   }
   ctx.restore();
 
-  // Razor-sharp luminous white-gold core pass
+  // Razor-sharp pure platinum-white core pass
   const grad = ctx.createLinearGradient(0, cy - 80, 0, cy + 80);
   grad.addColorStop(0.0, '#ffffff');
-  grad.addColorStop(0.45, '#fff6df');
-  grad.addColorStop(1.0, '#f7d598');
+  grad.addColorStop(0.5, '#e5e7eb');
+  grad.addColorStop(1.0, '#a0a8b3');
   ctx.fillStyle = grad;
   for (let i = 0; i < letters.length; i++) {
     ctx.fillText(letters[i], startX + i * spacing, cy);
@@ -64,33 +64,33 @@ function createCircularHudTexture(): THREE.CanvasTexture {
   const cx = size * 0.5;
   const cy = size * 0.5;
 
-  // Outer ultra-fine hairline ring
-  ctx.strokeStyle = 'rgba(255, 206, 132, 0.42)';
-  ctx.lineWidth = 1.6;
+  // Outer ultra-fine platinum hairline ring
+  ctx.strokeStyle = 'rgba(229, 231, 235, 0.36)';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.arc(cx, cy, 455, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Secondary ring with subtle dotted segments
-  ctx.strokeStyle = 'rgba(255, 196, 112, 0.32)';
-  ctx.lineWidth = 1.4;
+  // Secondary dotted silver ring
+  ctx.strokeStyle = 'rgba(160, 168, 179, 0.28)';
+  ctx.lineWidth = 1.3;
   ctx.setLineDash([4, 10]);
   ctx.beginPath();
   ctx.arc(cx, cy, 420, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Mid concentric rings
+  // Concentric precision rings
   const radii = [368, 336, 290, 260];
   radii.forEach((r, idx) => {
-    ctx.strokeStyle = idx % 2 === 0 ? 'rgba(255, 204, 128, 0.34)' : 'rgba(240, 170, 86, 0.22)';
-    ctx.lineWidth = idx === 0 ? 1.8 : 1.1;
+    ctx.strokeStyle = idx % 2 === 0 ? 'rgba(229, 231, 235, 0.28)' : 'rgba(160, 168, 179, 0.18)';
+    ctx.lineWidth = idx === 0 ? 1.6 : 1.0;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
   });
 
-  // 72 precision radial ticks around the HUD perimeter
+  // 72 precision radial ticks
   for (let i = 0; i < 72; i++) {
     const angle = (i / 72) * Math.PI * 2;
     const isMajor = i % 6 === 0;
@@ -99,11 +99,11 @@ function createCircularHudTexture(): THREE.CanvasTexture {
     const r1 = isCardinal ? 455 : isMajor ? 395 : 374;
 
     ctx.strokeStyle = isCardinal
-      ? 'rgba(255, 228, 174, 0.65)'
+      ? 'rgba(255, 255, 255, 0.56)'
       : isMajor
-        ? 'rgba(255, 198, 120, 0.42)'
-        : 'rgba(240, 170, 86, 0.24)';
-    ctx.lineWidth = isCardinal ? 2.0 : isMajor ? 1.4 : 1.0;
+        ? 'rgba(229, 231, 235, 0.34)'
+        : 'rgba(160, 168, 179, 0.20)';
+    ctx.lineWidth = isCardinal ? 1.8 : isMajor ? 1.3 : 1.0;
 
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(angle) * r0, cy + Math.sin(angle) * r0);
@@ -111,9 +111,9 @@ function createCircularHudTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Subtle glowing arc highlights on opposite quadrants
-  ctx.strokeStyle = 'rgba(255, 226, 168, 0.55)';
-  ctx.lineWidth = 2.6;
+  // Opposite quadrant platinum arc accents
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.arc(cx, cy, 396, -0.55, 0.35);
   ctx.stroke();
@@ -146,20 +146,17 @@ const ORBITAL_RING_FRAGMENT = /* glsl */ `
   varying vec2 vUv;
 
   void main() {
-    // Traveling bright energy comet along the torus circumference (vUv.x)
     float head = fract(vUv.x - uTime * uSpeed + uPhase);
-    float comet = pow(1.0 - head, 5.5) * 1.4 + pow(1.0 - fract(head + 0.5), 4.0) * 0.75;
-    float baseRing = 0.24 + 0.14 * sin(vUv.x * 6.28318 * 2.0 + uTime * 2.0);
-
-    // Soft tube cross-section glow (vUv.y)
-    float tubeCore = exp(-pow((vUv.y - 0.5) * 3.4, 2.0));
+    float comet = pow(1.0 - head, 5.5) * 1.15 + pow(1.0 - fract(head + 0.5), 4.2) * 0.58;
+    float baseRing = 0.20 + 0.10 * sin(vUv.x * 6.28318 * 2.0 + uTime * 2.0);
+    float tubeCore = exp(-pow((vUv.y - 0.5) * 3.5, 2.0));
 
     float intensity = (baseRing + comet) * tubeCore * uReveal;
-    vec3 gold = vec3(1.0, 0.74, 0.34);
-    vec3 hot = vec3(1.0, 0.97, 0.88);
-    vec3 color = mix(gold, hot, clamp(comet * 0.65, 0.0, 1.0));
+    vec3 silver = vec3(0.66, 0.69, 0.74);
+    vec3 platinum = vec3(1.0, 1.0, 1.0);
+    vec3 color = mix(silver, platinum, clamp(comet * 0.7, 0.0, 1.0));
 
-    gl_FragColor = vec4(color * intensity * 1.35, clamp(intensity, 0.0, 1.0));
+    gl_FragColor = vec4(color * intensity * 1.12, clamp(intensity, 0.0, 1.0));
   }
 `;
 
@@ -182,24 +179,20 @@ const CROSSHAIR_FLARE_FRAGMENT = /* glsl */ `
     vec2 p = (vUv - 0.5) * 2.0;
     float r = length(p);
 
-    // Sharp vertical anamorphic flare (peaks above and below NEXUS, softer right behind letters)
     float centerMask = smoothstep(0.06, 0.24, abs(p.y));
-    float vRay = exp(-abs(p.x) * 80.0) * exp(-abs(p.y) * 2.3) * (0.35 + 0.65 * centerMask);
-    float hRay = exp(-abs(p.y) * 70.0) * exp(-abs(p.x) * 2.8) * 0.28;
+    float vRay = exp(-abs(p.x) * 85.0) * exp(-abs(p.y) * 2.4) * (0.30 + 0.70 * centerMask);
+    float hRay = exp(-abs(p.y) * 76.0) * exp(-abs(p.x) * 2.9) * 0.24;
 
-    // Subtle radiant core glow (bright on ignition burst, restrained during steady display so NEXUS stays razor-sharp)
-    float core = exp(-r * r * 18.0) * (0.14 + uBurst * 1.45);
-    float halo = exp(-r * r * 4.2) * (0.10 + uBurst * 0.65);
+    float core = exp(-r * r * 18.0) * (0.10 + uBurst * 0.92);
+    float halo = exp(-r * r * 4.5) * (0.07 + uBurst * 0.40);
+    float burstRing = exp(-pow((r - (1.0 - uBurst) * 0.85) * 14.0, 2.0)) * uBurst * 0.55;
 
-    // Expanding burst ring during ignition
-    float burstRing = exp(-pow((r - (1.0 - uBurst) * 0.85) * 14.0, 2.0)) * uBurst * 0.85;
-
-    float shimmer = 0.94 + 0.06 * sin(uTime * 3.2);
+    float shimmer = 0.95 + 0.05 * sin(uTime * 3.2);
     float lum = (vRay + hRay + core + halo + burstRing) * uIntensity * shimmer;
 
-    vec3 warmGold = vec3(1.0, 0.72, 0.30);
-    vec3 whiteGold = vec3(1.0, 0.96, 0.85);
-    vec3 color = mix(warmGold, whiteGold, clamp(lum * 0.75, 0.0, 1.0));
+    vec3 silver = vec3(0.627, 0.659, 0.702);
+    vec3 white = vec3(1.0, 1.0, 1.0);
+    vec3 color = mix(silver, white, clamp(lum * 0.8, 0.0, 1.0));
 
     gl_FragColor = vec4(color * lum, clamp(lum, 0.0, 1.0));
   }
@@ -225,30 +218,32 @@ const LOGO_FRAGMENT = /* glsl */ `
     vec4 tex = texture2D(uMap, vUv);
     if (tex.a < 0.01) discard;
 
-    // Center-outward energy reveal mask
     float distCenter = abs(vUv.x - 0.5) * 2.0;
     float revealEdge = smoothstep(uReveal * 1.25, uReveal * 1.25 - 0.28, distCenter);
     float alpha = tex.a * revealEdge * smoothstep(0.0, 0.25, uReveal);
 
-    // Subtle traveling sheen across NEXUS letters
-    float sheenPos = fract(uTime * 0.22) * 1.6 - 0.3;
-    float sheen = exp(-pow((vUv.x - sheenPos) * 7.0, 2.0)) * 0.35;
+    float sheenPos = fract(uTime * 0.20) * 1.6 - 0.3;
+    float sheen = exp(-pow((vUv.x - sheenPos) * 7.0, 2.0)) * 0.26;
 
-    vec3 color = tex.rgb * (1.05 + sheen + uBurst * 0.9);
+    vec3 color = tex.rgb * (1.0 + sheen + uBurst * 0.45);
     gl_FragColor = vec4(color * alpha, alpha);
   }
 `;
 
 const SPARKS_VERTEX = /* glsl */ `
   precision highp float;
-  attribute vec4 aSeed; // x: t along bridge or orbit angle, y: radius/amp, z: speed, w: type (0=bridge, 1=core spark)
+  // type: 0 = fingertip energy bridge, 1 = orbiting core sparks, 2 = luminous falling comet trail, 3 = world-fixed parallax depth motes
+  attribute vec4 aSeed;
 
   uniform float uTime;
   uniform float uBridge;
   uniform float uReveal;
   uniform float uBurst;
-  uniform float uDisintegrate;
   uniform float uReach;
+  uniform float uFallSpeed;
+  uniform float uImpactBurst;
+  uniform float uCameraY;
+  uniform float uNexusY;
   uniform vec3 uLeftTip;
   uniform vec3 uRightTip;
 
@@ -261,46 +256,88 @@ const SPARKS_VERTEX = /* glsl */ `
     float size = 1.0;
 
     if (type < 0.5) {
-      // Undulating energy stream connecting left fingertip -> right fingertip
-      float t = fract(aSeed.x + uTime * (0.28 + aSeed.z * 0.22));
-      vec3 leftP = uLeftTip + vec3((1.0 - uReach) * -2.85, sin(uTime * 1.05 - 1.2) * 0.055, 0.0);
-      vec3 rightP = uRightTip + vec3((1.0 - uReach) * 2.85, sin(uTime * 1.05 + 1.2) * 0.055, 0.0);
+      // 0: Undulating platinum energy stream connecting left fingertip -> right fingertip
+      float t = fract(aSeed.x + uTime * (0.30 + aSeed.z * 0.24));
+      vec3 leftP = uLeftTip + vec3((1.0 - uReach) * -4.65, sin(uTime * 0.96 - 1.35) * 0.062, 0.0);
+      vec3 rightP = uRightTip + vec3((1.0 - uReach) * 4.65, sin(uTime * 1.08 + 1.35) * 0.062, 0.0);
 
       pos = mix(leftP, rightP, t);
       float arcEnv = sin(t * 3.14159);
       float waveY = sin(t * 9.5 - uTime * 4.5 + aSeed.y * 6.28) * 0.22 * arcEnv;
       float waveZ = cos(t * 7.5 + uTime * 3.8 + aSeed.y * 6.28) * 0.18 * arcEnv;
-      float spread = (aSeed.y - 0.5) * 0.22 * arcEnv;
+      float spread = (aSeed.y - 0.5) * 0.20 * arcEnv;
 
-      pos.y += waveY + spread + 0.20 * arcEnv;
+      pos.y += waveY + spread + 0.16 * arcEnv;
       pos.z += waveZ + 0.06;
 
-      vAlpha = arcEnv * uBridge * (0.45 + 0.55 * sin(uTime * 6.0 + aSeed.x * 20.0));
-      vHot = 0.65 + 0.35 * arcEnv + uBurst;
-      size = (2.2 + aSeed.z * 3.0) * (0.7 + 0.5 * arcEnv);
-    } else {
-      // Orbiting & exploding golden sparks around the NEXUS core
+      vAlpha = arcEnv * uBridge * (0.42 + 0.58 * sin(uTime * 6.0 + aSeed.x * 20.0));
+      vHot = 0.65 + 0.35 * arcEnv + uBurst * 0.6;
+      size = (2.1 + aSeed.z * 2.8) * (0.7 + 0.5 * arcEnv);
+    } else if (type < 1.5) {
+      // 1: Orbiting platinum sparks around the NEXUS core
       float angle = aSeed.x * 6.28318 + uTime * (0.18 + aSeed.z * 0.35);
-      float baseRadius = 0.65 + aSeed.y * 2.1;
-      float burstPush = uBurst * 1.35 + uDisintegrate * uDisintegrate * 5.8;
+      float baseRadius = 0.68 + aSeed.y * 2.05;
+      float burstPush = (uBurst + uImpactBurst * 0.95) * 1.45;
       float r = baseRadius + burstPush * (0.5 + aSeed.z);
 
       pos = vec3(
         cos(angle) * r * 1.15,
         sin(angle) * r * 0.85 + sin(uTime * 0.9 + aSeed.x * 12.0) * 0.14,
-        sin(angle * 2.0 + uTime * 0.7) * 0.65 + (aSeed.z - 0.5) * burstPush * 1.2
+        sin(angle * 2.0 + uTime * 0.7) * 0.65 + (aSeed.z - 0.5) * burstPush * 1.1
       );
 
       float twinkle = 0.45 + 0.55 * sin(uTime * (3.0 + aSeed.z * 5.0) + aSeed.x * 31.0);
-      float disFade = 1.0 - smoothstep(0.62, 1.0, uDisintegrate);
-      vAlpha = twinkle * max(uReveal, uBridge * 0.7) * disFade;
-      vHot = 0.45 + uBurst * 0.8 + uDisintegrate * 0.8;
-      size = 1.8 + aSeed.z * 3.4 + uBurst * 2.2;
+      vAlpha = twinkle * uReveal * 0.78;
+      vHot = 0.40 + (uBurst + uImpactBurst) * 0.65;
+      size = 1.7 + aSeed.z * 3.0 + (uBurst + uImpactBurst) * 1.8;
+    } else if (type < 2.5) {
+      // 2: Dedicated luminous falling comet trail streaming UPWARD behind NEXUS under gravity!
+      float speedMask = smoothstep(0.03, 0.28, uFallSpeed);
+      float life = fract(aSeed.x + uTime * (0.55 + aSeed.z * 0.75));
+      float trailLen = 2.2 + uFallSpeed * 6.2;
+      float radialAngle = aSeed.y * 6.28318 + uTime * 0.8;
+      // Tapered luminous wake: tight around NEXUS, gently fanning outward behind it
+      float spreadR = mix(0.28, 1.35, pow(life, 0.75)) * (0.35 + aSeed.z * 0.85);
+      float spiral = sin(life * 8.0 - uTime * 5.0 + aSeed.y * 6.28) * 0.14 * life;
+
+      pos = vec3(
+        cos(radialAngle) * spreadR + spiral,
+        life * trailLen + 0.15,
+        sin(radialAngle) * spreadR * 0.65
+      );
+
+      float headFade = smoothstep(0.0, 0.08, life);
+      float tailFade = pow(1.0 - life, 1.45);
+      vAlpha = speedMask * headFade * tailFade * (0.55 + 0.45 * aSeed.z);
+      vHot = (1.0 - life * 0.75) * speedMask;
+      size = (1.9 + aSeed.z * 3.4) * (1.15 - life * 0.65);
+    } else {
+      // 3: Subtle world-fixed ambient depth motes (mod 18 divides 36 exactly -> seamless loop!)
+      // Streaks smoothly upward past camera during Scene 2 & Scene 4 falls so descent is unmistakable
+      float worldX = (aSeed.x - 0.5) * 20.0;
+      float baseWorldY = aSeed.y * 18.0;
+      float wrappedRelY = mod(baseWorldY - uCameraY, 18.0) - 9.0;
+      float localY = wrappedRelY + (uCameraY - uNexusY);
+      float worldZ = -1.2 - aSeed.z * 4.5;
+
+      pos = vec3(
+        worldX + sin(uTime * 0.35 + aSeed.y * 14.0) * 0.18,
+        localY,
+        worldZ
+      );
+
+      float edgeSoft = 1.0 - smoothstep(6.2, 8.8, abs(wrappedRelY));
+      float twinkle = 0.5 + 0.5 * sin(uTime * (1.4 + aSeed.z * 2.2) + aSeed.x * 29.0);
+      // Fade ambient motes smoothly out of pure black on initial page load
+      float introFade = smoothstep(0.25, 2.2, uTime);
+      vAlpha = edgeSoft * twinkle * (0.14 + uFallSpeed * 0.34) * introFade;
+      vHot = 0.15 + uFallSpeed * 0.35;
+      size = 1.4 + aSeed.z * 2.1 + uFallSpeed * 1.1;
     }
 
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp(size * (14.0 / max(-mvPos.z, 1.0)), 1.5, 14.0);
+    gl_PointSize = clamp(size * (14.0 / max(-mvPos.z, 1.0)), 1.3, 12.0);
   }
 `;
 
@@ -315,12 +352,14 @@ const SPARKS_FRAGMENT = /* glsl */ `
     float d = length(c) * 2.0;
     if (d > 1.0) discard;
 
-    float glow = exp(-d * d * 4.5);
-    vec3 gold = vec3(1.0, 0.74, 0.32);
-    vec3 hot = vec3(1.0, 0.97, 0.88);
-    vec3 col = mix(gold, hot, clamp(vHot * 0.65, 0.0, 1.0));
+    float glow = exp(-d * d * 4.6);
+    vec3 silver = vec3(0.627, 0.659, 0.702);
+    vec3 platinum = vec3(0.898, 0.906, 0.922);
+    vec3 white = vec3(1.0, 1.0, 1.0);
+    vec3 col = mix(silver, platinum, clamp(vHot * 0.85, 0.0, 1.0));
+    col = mix(col, white, clamp((vHot - 0.45) * 1.2, 0.0, 1.0));
 
-    gl_FragColor = vec4(col * glow * 1.35, glow * vAlpha);
+    gl_FragColor = vec4(col * glow * 1.15, glow * vAlpha);
   }
 `;
 
@@ -332,9 +371,13 @@ export interface NexusCoreSystem {
 
 export function createNexusCore(): NexusCoreSystem {
   const group = new THREE.Group();
+  // Sub-pivot for subtle organic aerodynamic tilt during falls (keeps trail vertical in world Y!)
+  const emblemPivot = new THREE.Group();
+  group.add(emblemPivot);
+
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // 1. Crisp NEXUS Wordmark with subtle contrast backdrop so rings never wash out letters
+  // 1. Crisp NEXUS Wordmark with dark contrast veil
   const backdropGeo = new THREE.PlaneGeometry(3.4, 0.72);
   const backdropMat = new THREE.ShaderMaterial({
     vertexShader: LOGO_VERTEX,
@@ -345,7 +388,7 @@ export function createNexusCore(): NexusCoreSystem {
       void main() {
         vec2 p = (vUv - 0.5) * 2.0;
         float falloff = exp(-dot(p * vec2(1.1, 1.6), p * vec2(1.1, 1.6)) * 2.6);
-        gl_FragColor = vec4(0.0, 0.0, 0.0, falloff * 0.76 * uReveal);
+        gl_FragColor = vec4(0.0, 0.0, 0.0, falloff * 0.78 * uReveal);
       }
     `,
     uniforms: { uReveal: { value: 0 } },
@@ -354,7 +397,7 @@ export function createNexusCore(): NexusCoreSystem {
   });
   const backdropMesh = new THREE.Mesh(backdropGeo, backdropMat);
   backdropMesh.position.set(0, -0.02, 0.30);
-  group.add(backdropMesh);
+  emblemPivot.add(backdropMesh);
   disposables.push(backdropGeo, backdropMat);
 
   const logoTex = createNexusWordmarkTexture();
@@ -376,11 +419,11 @@ export function createNexusCore(): NexusCoreSystem {
   });
   const logoMesh = new THREE.Mesh(logoGeo, logoMat);
   logoMesh.position.set(0, -0.02, 0.38);
-  group.add(logoMesh);
+  emblemPivot.add(logoMesh);
   disposables.push(logoGeo, logoMat);
 
-  // 2. Two Independent 3D Luminous Orbital Rings
-  const ringGeo1 = new THREE.TorusGeometry(1.18, 0.028, 16, 128);
+  // 2. Two Independent 3D Platinum Orbital Rings
+  const ringGeo1 = new THREE.TorusGeometry(1.18, 0.026, 16, 128);
   const ringUniforms1 = {
     uTime: { value: 0 },
     uReveal: { value: 0 },
@@ -399,10 +442,10 @@ export function createNexusCore(): NexusCoreSystem {
   const ring1 = new THREE.Mesh(ringGeo1, ringMat1);
   ring1.position.set(0, 0.02, 0.12);
   ring1.rotation.set(1.12, 0.42, -0.46);
-  group.add(ring1);
+  emblemPivot.add(ring1);
   disposables.push(ringGeo1, ringMat1);
 
-  const ringGeo2 = new THREE.TorusGeometry(1.38, 0.016, 12, 128);
+  const ringGeo2 = new THREE.TorusGeometry(1.38, 0.015, 12, 128);
   const ringUniforms2 = {
     uTime: { value: 0 },
     uReveal: { value: 0 },
@@ -421,10 +464,10 @@ export function createNexusCore(): NexusCoreSystem {
   const ring2 = new THREE.Mesh(ringGeo2, ringMat2);
   ring2.position.set(0, 0.02, 0.04);
   ring2.rotation.set(1.24, -0.35, 0.32);
-  group.add(ring2);
+  emblemPivot.add(ring2);
   disposables.push(ringGeo2, ringMat2);
 
-  // 3. Precision Circular HUD Interface (dual counter-rotating layers)
+  // 3. Precision Circular Platinum HUD (dual counter-rotating layers)
   const hudTex = createCircularHudTexture();
   disposables.push(hudTex);
 
@@ -435,11 +478,11 @@ export function createNexusCore(): NexusCoreSystem {
     opacity: 0,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    color: new THREE.Color('#ffcf86'),
+    color: new THREE.Color('#e5e7eb'),
   });
   const hudOuter = new THREE.Mesh(hudGeo, hudMatOuter);
   hudOuter.position.set(0, 0.02, -0.18);
-  group.add(hudOuter);
+  emblemPivot.add(hudOuter);
 
   const hudGeoInner = new THREE.PlaneGeometry(2.55, 2.55);
   const hudMatInner = new THREE.MeshBasicMaterial({
@@ -448,14 +491,14 @@ export function createNexusCore(): NexusCoreSystem {
     opacity: 0,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    color: new THREE.Color('#f5b462'),
+    color: new THREE.Color('#a0a8b3'),
   });
   const hudInner = new THREE.Mesh(hudGeoInner, hudMatInner);
   hudInner.position.set(0, 0.02, -0.12);
-  group.add(hudInner);
+  emblemPivot.add(hudInner);
   disposables.push(hudGeo, hudMatOuter, hudGeoInner, hudMatInner);
 
-  // 4. Central Crosshair Anamorphic Lens Flare & Energy Core
+  // 4. Restrained Platinum Crosshair Flare
   const flareGeo = new THREE.PlaneGeometry(4.4, 4.4);
   const flareUniforms = {
     uTime: { value: 0 },
@@ -472,36 +515,51 @@ export function createNexusCore(): NexusCoreSystem {
   });
   const flareMesh = new THREE.Mesh(flareGeo, flareMat);
   flareMesh.position.set(0, 0.02, 0.06);
-  group.add(flareMesh);
+  emblemPivot.add(flareMesh);
   disposables.push(flareGeo, flareMat);
 
-  // 5. Fingertip Energy Bridge + Orbiting Golden Sparks
+  // 5. Fingertip Energy Bridge + Orbiting Sparks + Falling Comet Trail + Ambient Parallax Motes
   const bridgeCount = 220;
-  const sparkCount = 340;
-  const totalSparks = bridgeCount + sparkCount;
+  const sparkCount = 300;
+  const trailCount = 280;
+  const ambientCount = 240;
+  const totalSparks = bridgeCount + sparkCount + trailCount + ambientCount;
   const sparkPositions = new Float32Array(totalSparks * 3);
   const sparkSeeds = new Float32Array(totalSparks * 4);
 
+  let seed = 42719;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
   for (let i = 0; i < totalSparks; i++) {
-    const isBridge = i < bridgeCount;
-    sparkSeeds[i * 4 + 0] = Math.random();
-    sparkSeeds[i * 4 + 1] = Math.random();
-    sparkSeeds[i * 4 + 2] = Math.random();
-    sparkSeeds[i * 4 + 3] = isBridge ? 0.0 : 1.0;
+    let type = 3.0;
+    if (i < bridgeCount) type = 0.0;
+    else if (i < bridgeCount + sparkCount) type = 1.0;
+    else if (i < bridgeCount + sparkCount + trailCount) type = 2.0;
+
+    sparkSeeds[i * 4 + 0] = nextRand();
+    sparkSeeds[i * 4 + 1] = nextRand();
+    sparkSeeds[i * 4 + 2] = nextRand();
+    sparkSeeds[i * 4 + 3] = type;
   }
 
   const sparksGeo = new THREE.BufferGeometry();
   sparksGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
   sparksGeo.setAttribute('aSeed', new THREE.BufferAttribute(sparkSeeds, 4));
-  sparksGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 16);
+  sparksGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 32);
 
   const sparksUniforms = {
     uTime: { value: 0 },
     uBridge: { value: 0 },
     uReveal: { value: 0 },
     uBurst: { value: 0 },
-    uDisintegrate: { value: 0 },
     uReach: { value: 0 },
+    uFallSpeed: { value: 0 },
+    uImpactBurst: { value: 0 },
+    uCameraY: { value: 0 },
+    uNexusY: { value: 0 },
     uLeftTip: { value: LEFT_FINGERTIP.clone() },
     uRightTip: { value: RIGHT_FINGERTIP.clone() },
   };
@@ -522,52 +580,62 @@ export function createNexusCore(): NexusCoreSystem {
 
   const update = (time: number, timeline: TimelineState) => {
     const reveal = timeline.nexusReveal;
-    const burst = timeline.ignitionBurst;
+    const burst = Math.max(timeline.ignitionBurst * 0.85, timeline.catchImpactBurst * 0.30);
     const bridge = timeline.energyBridge;
 
-    // Wordmark reveal & subtle scale settle
+    // Continuous movement aligning NEXUS with right catching palm & returning to center
+    group.position.x = timeline.nexusX;
+    group.position.y = timeline.nexusY;
+    emblemPivot.rotation.z = timeline.emblemTiltZ;
+    emblemPivot.rotation.x = timeline.emblemTiltX;
+
+    // Wordmark & backdrop
     backdropMat.uniforms.uReveal.value = reveal;
     logoUniforms.uTime.value = time;
     logoUniforms.uReveal.value = reveal;
     logoUniforms.uBurst.value = burst;
-    const logoScale = 0.94 + 0.06 * reveal + burst * 0.04;
+    const logoScale = 0.94 + 0.06 * reveal + burst * 0.03;
     logoMesh.scale.setScalar(logoScale);
     backdropMesh.scale.setScalar(logoScale);
 
-    // Independent 3D orbital ring rotations
+    // Independent 3D orbital rings (gentle spin speedup while falling!)
+    const spinBoost = 1.0 + timeline.fallSpeed * 0.35;
     ringUniforms1.uTime.value = time;
-    ringUniforms1.uReveal.value = reveal * 0.95 + burst * 0.5;
-    ring1.rotation.z = -0.46 + Math.sin(time * 0.35) * 0.09;
-    ring1.rotation.y = 0.42 + Math.cos(time * 0.28) * 0.14;
-    ring1.scale.setScalar(0.88 + 0.12 * reveal + burst * 0.08);
+    ringUniforms1.uReveal.value = reveal * 0.92 + burst * 0.35;
+    ring1.rotation.z = -0.46 + Math.sin(time * 0.36) * 0.11 * spinBoost;
+    ring1.rotation.y = 0.42 + Math.cos(time * 0.28) * 0.15 * spinBoost;
+    ring1.scale.setScalar(0.88 + 0.12 * reveal + burst * 0.06);
 
     ringUniforms2.uTime.value = time;
-    ringUniforms2.uReveal.value = reveal * 0.65 + burst * 0.35;
-    ring2.rotation.z = 0.32 - Math.cos(time * 0.26) * 0.12;
-    ring2.rotation.x = 1.24 + Math.sin(time * 0.22) * 0.10;
-    ring2.scale.setScalar(0.86 + 0.14 * reveal + burst * 0.10);
+    ringUniforms2.uReveal.value = reveal * 0.65 + burst * 0.25;
+    ring2.rotation.z = 0.32 - Math.cos(time * 0.27) * 0.13 * spinBoost;
+    ring2.rotation.x = 1.24 + Math.sin(time * 0.23) * 0.11 * spinBoost;
+    ring2.scale.setScalar(0.86 + 0.14 * reveal + burst * 0.07);
 
     // Counter-rotating circular HUD
     hudOuter.rotation.z = time * 0.055;
-    hudMatOuter.opacity = reveal * 0.72;
+    hudMatOuter.opacity = reveal * 0.65;
     hudOuter.scale.setScalar(0.92 + 0.08 * reveal);
 
     hudInner.rotation.z = -time * 0.085;
-    hudMatInner.opacity = reveal * 0.48;
+    hudMatInner.opacity = reveal * 0.44;
     hudInner.scale.setScalar(0.90 + 0.10 * reveal);
 
-    // Crosshair flare & energy core
+    // Crosshair flare
     flareUniforms.uTime.value = time;
-    flareUniforms.uIntensity.value = Math.max(reveal * 0.85, bridge * 0.55);
+    flareUniforms.uIntensity.value = Math.max(reveal * 0.72, bridge * 0.48);
     flareUniforms.uBurst.value = burst;
 
-    // Energy stream & sparks
+    // Sparks, falling comet trail & seamless parallax depth motes
     sparksUniforms.uTime.value = time;
     sparksUniforms.uBridge.value = bridge;
     sparksUniforms.uReveal.value = reveal;
-    sparksUniforms.uBurst.value = burst;
-    sparksUniforms.uDisintegrate.value = timeline.disintegrate;
+    sparksUniforms.uBurst.value = timeline.ignitionBurst;
     sparksUniforms.uReach.value = timeline.reach;
+    sparksUniforms.uFallSpeed.value = timeline.fallSpeed;
+    sparksUniforms.uImpactBurst.value = timeline.catchImpactBurst;
+    sparksUniforms.uCameraY.value = timeline.cameraY;
+    sparksUniforms.uNexusY.value = timeline.nexusY;
   };
 
   const dispose = () => {

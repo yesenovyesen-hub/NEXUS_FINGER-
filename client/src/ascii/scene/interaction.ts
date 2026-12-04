@@ -25,8 +25,8 @@ const SHOCKWAVE_RING_FRAGMENT = /* glsl */ `
     float alpha = (ring + innerTrail) * uStrength * (1.0 - smoothstep(0.75, 1.0, r));
     if (alpha <= 0.004) discard;
 
-    vec3 col = mix(vec3(1.0, 0.72, 0.30), vec3(1.0, 0.97, 0.86), ring);
-    gl_FragColor = vec4(col * alpha * 1.4, alpha);
+    vec3 col = mix(vec3(0.627, 0.659, 0.702), vec3(1.0, 1.0, 1.0), ring);
+    gl_FragColor = vec4(col * alpha * 1.05, alpha);
   }
 `;
 
@@ -37,6 +37,8 @@ export interface InteractionController {
   parallax: THREE.Vector2;
   shockwaves: ShockwaveUniform[];
   shockwaveGroup: THREE.Group;
+  triggerWorldShockwave: (worldX: number, worldY: number, strength?: number) => void;
+  shiftWorldY: (deltaY: number) => void;
   update: (delta: number) => void;
   dispose: () => void;
 }
@@ -112,19 +114,35 @@ export function createInteractionController(
     return false;
   };
 
-  const triggerShockwave = (clientX: number, clientY: number) => {
-    if (!projectToWorld(clientX, clientY)) return;
+  const triggerWorldShockwave = (worldX: number, worldY: number, strength = 0.75) => {
     const sw = shockwaves[nextShockIdx];
-    sw.x = targetPointerWorld.x;
-    sw.y = targetPointerWorld.y;
+    sw.x = worldX;
+    sw.y = worldY;
     sw.age = 0.01;
-    sw.strength = 1.0;
+    sw.strength = strength;
 
     const visual = ringMeshes[nextShockIdx];
     visual.mesh.position.set(sw.x, sw.y, 0.28);
     visual.mesh.visible = true;
 
     nextShockIdx = (nextShockIdx + 1) % shockwaves.length;
+  };
+
+  const shiftWorldY = (deltaY: number) => {
+    pointerWorld.y += deltaY;
+    targetPointerWorld.y += deltaY;
+    prevPointerWorld.y += deltaY;
+    for (let i = 0; i < shockwaves.length; i++) {
+      if (shockwaves[i].strength > 0.001) {
+        shockwaves[i].y += deltaY;
+        ringMeshes[i].mesh.position.y += deltaY;
+      }
+    }
+  };
+
+  const triggerShockwave = (clientX: number, clientY: number) => {
+    if (!projectToWorld(clientX, clientY)) return;
+    triggerWorldShockwave(targetPointerWorld.x, targetPointerWorld.y, 1.0);
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -158,6 +176,14 @@ export function createInteractionController(
   const update = (delta: number) => {
     const dt = Math.min(delta, 0.05);
     const lerpRate = 1 - Math.exp(-dt * 12);
+
+    // Keep pointer world Y synced while camera tracks vertically during Fall & Rebirth
+    if (pointerTargetActive > 0.01) {
+      raycaster.setFromCamera(ndc, camera);
+      if (raycaster.ray.intersectPlane(interactionPlane, hitPoint)) {
+        targetPointerWorld.copy(hitPoint);
+      }
+    }
 
     prevPointerWorld.copy(pointerWorld);
     pointerWorld.lerp(targetPointerWorld, lerpRate);
@@ -212,6 +238,8 @@ export function createInteractionController(
     parallax,
     shockwaves,
     shockwaveGroup,
+    triggerWorldShockwave,
+    shiftWorldY,
     update,
     dispose,
   };
