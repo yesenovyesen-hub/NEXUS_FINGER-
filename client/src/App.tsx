@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, setStoredToken } from './api/client';
 import { PublicDemoNotice } from './components/PublicDemoNotice';
-import { AttachmentMenu } from './components/AttachmentMenu';
+import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
 import { EmojiLibrary } from './components/EmojiLibrary';
 import { EmojiStickerPicker } from './components/EmojiStickerPicker';
@@ -46,7 +46,7 @@ import { InterfaceSettings, InteractionDialog, ReactionSettings } from './compon
 import { MessageReactionAction, ReactionChips } from './components/MessageReactionControls';
 import { useWorkspaceLayout } from './components/workspaceLayout';
 import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, isReactionEmoji, type PreferencesPatch } from '../../server/src/interactionPreferences';
-import { formatDurationShort, inspectVideoFile } from './utils/mediaValidation';
+import { formatDurationShort, formatFileSize, validateAttachmentFile } from './utils/mediaValidation';
 import type {
   Broadcast,
   Conversation,
@@ -177,9 +177,11 @@ export function App() {
 
   // Composer State
   const [draft, setDraft] = useState('');
-  const [pendingAttachment, setPendingAttachment] = useState<MediaAttachment | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<MediaAttachment[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [isDragOverChat, setIsDragOverChat] = useState(false);
+  const dragDepthRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -407,7 +409,7 @@ export function App() {
     setActiveConvId(null);
     setMessages([]);
     setPendingTransfer(null);
-    setPendingAttachment(null);
+    setPendingAttachments([]);
     setDraft('');
     setOpenPop(null);
     void loadOrgWorkspace(activeOrgId);
@@ -420,7 +422,9 @@ export function App() {
     setReactionDetailsId(null);
     setInspectorOpen(false);
     if (!activeConvId) return;
-    setPendingAttachment(null);
+    setPendingAttachments([]);
+    setIsDragOverChat(false);
+    dragDepthRef.current = 0;
     setOpenPop(null);
     void loadConversationMessages(activeConvId, true);
   }, [activeConvId, loadConversationMessages]);
@@ -676,20 +680,27 @@ export function App() {
     void api.saveEmojiPreferences({ skinTone: tone }).catch(() => {});
   };
 
+  const uploadValidatedAttachment = async (
+    orgId: string,
+    validated: ValidatedAttachmentFile
+  ): Promise<MediaAttachment> => {
+    const extra =
+      validated.kind === 'video'
+        ? {
+            durationSeconds: validated.durationSeconds,
+            thumbnailDataUrl: validated.thumbnailDataUrl || undefined,
+          }
+        : undefined;
+    const res = await api.uploadMedia(orgId, validated.file, extra);
+    return res.attachment;
+  };
+
   const handleUploadAttachment = async (file: File): Promise<MediaAttachment | null> => {
     if (!activeOrgId) return null;
     setUploadingMedia(true);
     try {
-      let extra: { durationSeconds?: number; thumbnailDataUrl?: string } | undefined;
-      if (file.type.startsWith('video/')) {
-        const inspected = await inspectVideoFile(file);
-        extra = {
-          durationSeconds: inspected.durationSeconds,
-          thumbnailDataUrl: inspected.thumbnailDataUrl || undefined,
-        };
-      }
-      const res = await api.uploadMedia(activeOrgId, file, extra);
-      return res.attachment;
+      const validated = await validateAttachmentFile(file);
+      return await uploadValidatedAttachment(activeOrgId, validated);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Ошибка загрузки файла.', 'error');
       return null;
@@ -698,21 +709,95 @@ export function App() {
     }
   };
 
-  const handleSendMessage = async () => {
-    if (!activeConv || activeConv.status === 'done' || sendingMsg) return;
-    const text = draft.trim();
-    if (!text && !pendingAttachment) return;
+  const handleUploadMultipleFiles = async (files: File[]) => {
+    if (!activeOrgId || !activeConvId || files.length === 0) return;
+    const conversationId = activeConvId;
+    setUploadingMedia(true);
+    const uploadedBatch: MediaAttachment[] = [];
+    try {
+      for (const file of files) {
+        try {
+          const validated = await validateAttachmentFile(file);
+          const attachment = await uploadValidatedAttachment(activeOrgId, validated);
+          uploadedBatch.push(attachment);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : `Ошибка загрузки файла «${file.name}».`, 'error');
+        }
+      }
+      if (uploadedBatch.length > 0 && activeConvRef.current === conversationId) {
+        setPendingAttachments((prev) => [...prev, ...uploadedBatch]);
+      }
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleSendMobileBatch = async (items: ValidatedAttachmentFile[], caption: string) => {
+    if (!activeConv || activeConv.status === 'done' || !activeOrgId || items.length === 0) return;
+    const conversationId = activeConv.id;
+    setUploadingMedia(true);
+    const uploaded: MediaAttachment[] = [];
+    try {
+      for (const item of items) {
+        try {
+          const attachment = await uploadValidatedAttachment(activeOrgId, item);
+          uploaded.push(attachment);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : `Ошибка загрузки файла «${item.file.name}».`, 'error');
+        }
+      }
+    } finally {
+      setUploadingMedia(false);
+    }
+
+    if (uploaded.length === 0 || activeConvRef.current !== conversationId) return;
 
     setSendingMsg(true);
     try {
-      const res = await api.sendMessage(activeConv.id, {
-        text,
-        attachmentId: pendingAttachment?.id || null,
-      });
-      setMessages((prev) => [...prev, res.message]);
-      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      const trimmedCaption = caption.trim();
+      for (let i = 0; i < uploaded.length; i++) {
+        const res = await api.sendMessage(conversationId, {
+          text: i === 0 ? trimmedCaption : '',
+          attachmentId: uploaded[i].id,
+        });
+        setMessages((prev) => [...prev, res.message]);
+        setConversations((prev) => prev.map((c) => (c.id === conversationId ? { ...c, ...res.conversation } : c)));
+      }
+      if (trimmedCaption && trimmedCaption === draft.trim()) {
+        setDraft('');
+      }
+      setOpenPop(null);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Не удалось отправить вложения.', 'error');
+      throw err;
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!activeConv || activeConv.status === 'done' || sendingMsg) return;
+    const text = draft.trim();
+    if (!text && pendingAttachments.length === 0) return;
+
+    setSendingMsg(true);
+    try {
+      if (pendingAttachments.length === 0) {
+        const res = await api.sendMessage(activeConv.id, { text, attachmentId: null });
+        setMessages((prev) => [...prev, res.message]);
+        setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      } else {
+        for (let i = 0; i < pendingAttachments.length; i++) {
+          const res = await api.sendMessage(activeConv.id, {
+            text: i === 0 ? text : '',
+            attachmentId: pendingAttachments[i].id,
+          });
+          setMessages((prev) => [...prev, res.message]);
+          setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+        }
+      }
       setDraft('');
-      setPendingAttachment(null);
+      setPendingAttachments([]);
       setOpenPop(null);
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
@@ -745,7 +830,7 @@ export function App() {
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
       setMessages((prev) => [...prev, res.message]);
       setDraft('');
-      setPendingAttachment(null);
+      setPendingAttachments([]);
       setOpenPop(null);
       pushToast('Диалог завершён.', 'success');
     } catch (err) {
@@ -850,11 +935,51 @@ export function App() {
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (!activeConv || activeConv.status === 'done') return;
-    const imgFile = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
-    if (!imgFile) return;
+    const directFiles = Array.from(e.clipboardData?.files || []);
+    const itemFiles = Array.from(e.clipboardData?.items || [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => Boolean(f));
+    const files = directFiles.length > 0 ? directFiles : itemFiles;
+    if (files.length === 0) return;
     e.preventDefault();
-    const uploaded = await handleUploadAttachment(imgFile);
-    if (uploaded) setPendingAttachment(uploaded);
+    await handleUploadMultipleFiles(files);
+  };
+
+  const canDropFilesOnChat = Boolean(section === 'dialogs' && activeConv && activeConv.status === 'open');
+
+  const handleChatDragEnter = (e: React.DragEvent<HTMLElement>) => {
+    if (!canDropFilesOnChat) return;
+    if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOverChat(true);
+  };
+
+  const handleChatDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (!canDropFilesOnChat) return;
+    if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleChatDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    if (!canDropFilesOnChat) return;
+    if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDragOverChat(false);
+  };
+
+  const handleChatDrop = (e: React.DragEvent<HTMLElement>) => {
+    if (!canDropFilesOnChat) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOverChat(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length > 0) {
+      void handleUploadMultipleFiles(dropped);
+    }
   };
 
   // Dedicated About & Help page (accessible even directly via /help refresh, preserving workspace state)
@@ -1149,7 +1274,22 @@ export function App() {
       {/* =====================================================================
           MAIN PANE — Broadcast Workspace OR Conversation Timeline
          ===================================================================== */}
-      <main className="nx-main">
+      <main
+        className="nx-main"
+        onDragEnter={handleChatDragEnter}
+        onDragOver={handleChatDragOver}
+        onDragLeave={handleChatDragLeave}
+        onDrop={handleChatDrop}
+      >
+        {isDragOverChat && (
+          <div className="nx-drop-overlay" data-testid="chat-drop-overlay" aria-live="polite">
+            <div className="nx-drop-overlay-box">
+              <FileText size={26} />
+              <strong>Отпустите файлы, чтобы прикрепить</strong>
+              <span className="mono">Фото, видео (до 20 сек) и документы (до 25 МБ)</span>
+            </div>
+          </div>
+        )}
         {inspectorVisible && desktopDock && interfacePrefs.resize &&
           <div className="nx-panel-divider nx-panel-divider-right" {...layout.divider('inspector')} />}
         <div className="nx-mobile-demo-notice"><PublicDemoNotice /></div>
@@ -1711,50 +1851,65 @@ export function App() {
                 </div>
               ) : (
                 <>
-                  {/* Pre-send Attachment Preview Tray */}
-                  {pendingAttachment && (
-                    <div className="nx-attach-preview">
-                      <div className="nx-attach-preview-left">
-                        {pendingAttachment.kind === 'image' ? (
-                          <img src={resolveAssetUrl(pendingAttachment.url)} alt="Превью" className="nx-attach-thumb" />
-                        ) : pendingAttachment.kind === 'video' ? (
-                          <div className="nx-attach-thumb">
-                            {pendingAttachment.thumbnailUrl ? (
-                              <img
-                                src={pendingAttachment.thumbnailUrl}
-                                alt="Превью видео"
-                                style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 5 }}
-                              />
+                  {/* Pre-send Attachment Preview Tray (single or multiple queued files) */}
+                  {pendingAttachments.length > 0 && (
+                    <div className="nx-attach-queue" data-testid="pending-attachments-tray">
+                      <div className="nx-attach-queue-items">
+                        {pendingAttachments.map((att) => (
+                          <div key={att.id} className="nx-attach-queue-chip">
+                            {att.kind === 'image' ? (
+                              <img src={resolveAssetUrl(att.url)} alt={att.fileName} className="nx-attach-thumb" />
+                            ) : att.kind === 'video' ? (
+                              <div className="nx-attach-thumb">
+                                {att.thumbnailUrl ? (
+                                  <img
+                                    src={att.thumbnailUrl}
+                                    alt="Превью видео"
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 5 }}
+                                  />
+                                ) : (
+                                  <Film size={18} />
+                                )}
+                              </div>
                             ) : (
-                              <Film size={18} />
+                              <div className="nx-attach-thumb">
+                                <FileText size={18} />
+                              </div>
                             )}
+                            <div className="nx-attach-queue-meta">
+                              <div className="nx-attach-queue-name" title={att.fileName}>
+                                {att.fileName}
+                              </div>
+                              <div className="mono nx-attach-queue-sub">
+                                {att.kind === 'video'
+                                  ? `Видео · ${formatDurationShort(att.durationSeconds)} · `
+                                  : att.kind === 'image'
+                                    ? 'Фото · '
+                                    : 'Документ · '}
+                                {formatFileSize(att.sizeBytes)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="nx-btn nx-btn-ghost nx-btn-icon"
+                              style={{ width: 26, height: 26 }}
+                              onClick={() => setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                              aria-label={`Убрать ${att.fileName}`}
+                            >
+                              <X size={14} />
+                            </button>
                           </div>
-                        ) : (
-                          <div className="nx-attach-thumb">
-                            <FileText size={18} />
-                          </div>
-                        )}
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {pendingAttachment.fileName}
-                          </div>
-                          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                            {pendingAttachment.kind === 'video'
-                              ? `Видео · ${formatDurationShort(pendingAttachment.durationSeconds)} · `
-                              : ''}
-                            {Math.max(1, Math.round(pendingAttachment.sizeBytes / 1024))} КБ
-                          </div>
-                        </div>
+                        ))}
                       </div>
-                      <button
-                        type="button"
-                        className="nx-btn nx-btn-ghost nx-btn-sm"
-                        onClick={() => setPendingAttachment(null)}
-                        aria-label="Убрать вложение"
-                      >
-                        <X size={14} />
-                        <span>Убрать</span>
-                      </button>
+                      {pendingAttachments.length > 1 && (
+                        <button
+                          type="button"
+                          className="nx-btn nx-btn-ghost nx-btn-sm"
+                          onClick={() => setPendingAttachments([])}
+                        >
+                          Убрать все ({pendingAttachments.length})
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1854,12 +2009,18 @@ export function App() {
                       <Smile size={18} />
                     </button>
 
-                    <AttachmentMenu open={openPop === 'attachment'} disabled={uploadingMedia}
-                      onOpenChange={setAttachmentOpen} onFile={async (file) => {
-                        const conversationId = activeConvId;
-                        const uploaded = await handleUploadAttachment(file);
-                        if (uploaded && activeConvRef.current === conversationId) setPendingAttachment(uploaded);
-                      }} />
+                    <AttachmentMenu
+                      open={openPop === 'attachment'}
+                      disabled={uploadingMedia || sendingMsg}
+                      initialCaption={draft}
+                      recentChatMedia={conversationMedia}
+                      onOpenChange={setAttachmentOpen}
+                      onFiles={(files) => void handleUploadMultipleFiles(files)}
+                      onSendMobileBatch={handleSendMobileBatch}
+                      onAttachExistingMedia={(media) => {
+                        setPendingAttachments((prev) => (prev.some((p) => p.id === media.id) ? prev : [...prev, media]));
+                      }}
+                    />
 
                     <button
                       type="button"
@@ -1894,7 +2055,7 @@ export function App() {
                     <button
                       type="button"
                       className="nx-btn nx-btn-primary"
-                      disabled={sendingMsg || uploadingMedia || (!draft.trim() && !pendingAttachment)}
+                      disabled={sendingMsg || uploadingMedia || (!draft.trim() && pendingAttachments.length === 0)}
                       onClick={() => void handleSendMessage()}
                     >
                       <Send size={14} />

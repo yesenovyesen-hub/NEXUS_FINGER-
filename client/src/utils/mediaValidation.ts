@@ -1,8 +1,42 @@
 export const MAX_VIDEO_DURATION_SECONDS = 20;
+export const MAX_UPLOAD_SIZE_MB = 25;
+export const MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024;
+
+export const MEDIA_ACCEPT = 'image/*,video/*';
+export const ALL_SUPPORTED_FILE_ACCEPT =
+  'image/*,video/mp4,video/webm,video/quicktime,video/ogg,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.ppt,.pptx';
+
+export type AttachmentFileKind = 'image' | 'video' | 'document';
 
 export interface VideoInspectionResult {
   durationSeconds: number;
   thumbnailDataUrl: string | null;
+}
+
+export interface ValidatedAttachmentFile {
+  file: File;
+  kind: AttachmentFileKind;
+  durationSeconds?: number;
+  thumbnailDataUrl?: string | null;
+}
+
+export function classifyAttachmentFile(file: File): AttachmentFileKind {
+  const type = (file.type || '').toLowerCase();
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('video/')) return 'video';
+  const ext = file.name.toLowerCase();
+  if (/\.(png|jpe?g|webp|gif|svg|heic|heif|avif)$/.test(ext)) return 'image';
+  if (/\.(mp4|webm|mov|ogv|ogg|m4v)$/.test(ext)) return 'video';
+  return 'document';
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 Б';
+  if (bytes < 1024) return `${bytes} Б`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.max(1, Math.round(kb))} КБ`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(mb >= 10 ? 1 : 2)} МБ`;
 }
 
 export function inspectVideoFile(file: File): Promise<VideoInspectionResult> {
@@ -66,6 +100,27 @@ export function inspectVideoFile(file: File): Promise<VideoInspectionResult> {
 
     video.src = url;
   });
+}
+
+export async function validateAttachmentFile(file: File): Promise<ValidatedAttachmentFile> {
+  if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+    throw new Error(
+      `Файл «${file.name}» (${formatFileSize(file.size)}) превышает лимит ${MAX_UPLOAD_SIZE_MB} МБ.`
+    );
+  }
+
+  const kind = classifyAttachmentFile(file);
+  if (kind === 'video') {
+    const inspected = await inspectVideoFile(file);
+    return {
+      file,
+      kind,
+      durationSeconds: inspected.durationSeconds,
+      thumbnailDataUrl: inspected.thumbnailDataUrl,
+    };
+  }
+
+  return { file, kind };
 }
 
 export function formatDurationShort(seconds?: number | null): string {
