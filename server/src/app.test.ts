@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { zipSync } from 'fflate';
 import { createNexusApp } from './app.js';
 import { NexusStore } from './db/store.js';
@@ -57,6 +57,45 @@ describe('NEXUS 2.0 Backend API', () => {
     ctx.transfers.dispose();
     ctx.hub.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps one reaction per user, persists changes, and enforces conversation membership', async () => {
+    const list = (id: string) => request(ctx.app).get(`/api/conversations/${id}/messages`).auth(adminToken, { type: 'bearer' });
+    const initial = (await list('conv_1')).body.messages.find((m: { direction: string }) => m.direction !== 'sys');
+    const pathFor = (id: string, messageId = initial.id) => `/api/conversations/${id}/messages/${messageId}/reaction`;
+    const set = (emoji: unknown, token = adminToken, endpoint = pathFor('conv_1')) =>
+      request(ctx.app).put(endpoint).auth(token, { type: 'bearer' }).send({ emoji, userId: 'ignored' });
+    const broadcast = vi.spyOn(ctx.hub, 'broadcastToOrg');
+    await set('👍').expect(200);
+    await set('👍').expect(200);
+    await set('🔥').expect(200);
+    await set('🔥', valeriyaToken).expect(200);
+    await set('text').expect(400);
+    await set('👍🔥').expect(400);
+    await set('👍', adminToken, pathFor('conv_2')).expect(404);
+    const sales = (await list('conv_31')).body.messages.find((m: { direction: string }) => m.direction !== 'sys');
+    await set('👍', danaToken, pathFor('conv_31', sales.id)).expect(403);
+    expect(broadcast).toHaveBeenCalledWith('org_college', 'message:reaction', {
+      conversationId: 'conv_1', messageId: initial.id, userId: 'u_valeriya', emoji: '🔥',
+    });
+    const persisted = new NexusStore(path.join(tmpDir, 'db.json')).getMessagesWithReactions('conv_1').find((m) => m.id === initial.id);
+    expect(persisted?.text).toBe(initial.text);
+    expect(persisted?.reactions).toEqual([{ userId: 'u_admin', emoji: '🔥' }, { userId: 'u_valeriya', emoji: '🔥' }]);
+    await set(null).expect(200);
+    const message = (await list('conv_1')).body.messages.find((m: { id: string }) => m.id === initial.id);
+    expect(message.reactions).toEqual([{ userId: 'u_valeriya', emoji: '🔥' }]);
+  });
+
+  it('merges validated personalization and isolates it per user', async () => {
+    const save = (body: unknown) => request(ctx.app).patch('/api/preferences').auth(adminToken, { type: 'bearer' }).send(body as object);
+    await save({ interface: { mode: 'combined', widths: { sidebar: 300, inspector: 275 } }, reactions: { defaultEmoji: '👩🏽‍💻' } }).expect(200);
+    await save({ interface: { sensitivity: 'high' }, reactions: { doubleClick: false } }).expect(200);
+    await save({ reactions: { quick: ['👍', '👍', '🔥', '😂', '✅'] } }).expect(400);
+    await save({ interface: { widths: { sidebar: 3, inspector: 275 } } }).expect(400);
+    const me = async (token: string) => (await request(ctx.app).get('/api/auth/me').auth(token, { type: 'bearer' }).expect(200)).body.preferences;
+    expect((await me(adminToken)).interface).toMatchObject({ mode: 'combined', sensitivity: 'high', widths: { sidebar: 300, inspector: 275 } });
+    expect((await me(adminToken)).reactions).toMatchObject({ defaultEmoji: '👩🏽‍💻', doubleClick: false });
+    expect((await me(danaToken)).interface.mode).toBe('standard');
   });
 
   it('blocks message sending in completed conversations and restores after reopen or incoming message', async () => {

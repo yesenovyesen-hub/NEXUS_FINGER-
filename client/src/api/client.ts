@@ -9,6 +9,7 @@ import type {
   OrgMember,
   Organization,
   QuickReply,
+  ReactionChange,
   Sticker,
   StickerPack,
   ThemePreference,
@@ -18,6 +19,9 @@ import type {
   UserStickerState,
   WhatsAppStatus,
 } from '../types';
+import type { InterfacePreferences, PreferencesPatch, ReactionPreferences } from '../../../server/src/interactionPreferences';
+
+type Preferences = { theme: ThemePreference; interface?: InterfacePreferences; reactions?: ReactionPreferences };
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const TOKEN_KEY = 'nexus_2_token';
@@ -91,7 +95,7 @@ export const api = {
     apiRequest<{
       token: string;
       user: User;
-      preferences: { theme: ThemePreference };
+      preferences: Preferences;
       whatsapp: WhatsAppStatus;
     }>('/api/auth/login', {
       method: 'POST',
@@ -101,15 +105,21 @@ export const api = {
   me: () =>
     apiRequest<{
       user: User;
-      preferences: { theme: ThemePreference };
+      preferences: Preferences;
       emojiPreferences: EmojiPreferences;
       whatsapp: WhatsAppStatus;
     }>('/api/auth/me'),
 
-  updatePreferences: (theme: ThemePreference) =>
-    apiRequest<{ preferences: { theme: ThemePreference } }>('/api/preferences', {
+  updatePreferences: (patch: PreferencesPatch) =>
+    apiRequest<{ preferences: Preferences }>('/api/preferences', {
       method: 'PATCH',
-      body: JSON.stringify({ theme }),
+      body: JSON.stringify(patch),
+    }),
+
+  setReaction: (conversationId: string, messageId: string, emoji: string | null) =>
+    apiRequest<ReactionChange>(`/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/reaction`, {
+      method: 'PUT',
+      body: JSON.stringify({ emoji }),
     }),
 
   // Organizations

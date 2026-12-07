@@ -15,7 +15,7 @@ import {
   Megaphone,
   MessageSquare,
   MoreHorizontal,
-  Paperclip,
+  PanelRight,
   Pin,
   PinOff,
   Play,
@@ -32,7 +32,9 @@ import {
 } from 'lucide-react';
 import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, setStoredToken } from './api/client';
 import { PublicDemoNotice } from './components/PublicDemoNotice';
+import { AttachmentMenu } from './components/AttachmentMenu';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
+import { EmojiLibrary } from './components/EmojiLibrary';
 import { EmojiStickerPicker } from './components/EmojiStickerPicker';
 import { HelpAboutPage } from './components/HelpAboutPage';
 import { OrgSelector } from './components/OrgSelector';
@@ -40,6 +42,10 @@ import { SettingsMenu } from './components/SettingsMenu';
 import { StickerCreatorModal } from './components/StickerCreatorModal';
 import { VideoMessagePlayer } from './components/VideoMessagePlayer';
 import { WhatsAppStickerImportModal } from './components/WhatsAppStickerImportModal';
+import { InterfaceSettings, InteractionDialog, ReactionSettings } from './components/InteractionSettings';
+import { MessageReactionAction, ReactionChips } from './components/MessageReactionControls';
+import { useWorkspaceLayout } from './components/workspaceLayout';
+import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, isReactionEmoji, type PreferencesPatch } from '../../server/src/interactionPreferences';
 import { formatDurationShort, inspectVideoFile } from './utils/mediaValidation';
 import type {
   Broadcast,
@@ -52,6 +58,7 @@ import type {
   OrgMember,
   Organization,
   QuickReply,
+  ReactionChange,
   Sticker,
   StickerPack,
   ThemePreference,
@@ -62,7 +69,7 @@ import type {
   WhatsAppStatus,
 } from './types';
 
-type ListTab = 'all' | 'need' | 'mine' | 'groups';
+type ListTab = 'all' | 'groups';
 type WorkspaceSection = 'dialogs' | 'broadcasts';
 
 interface ToastItem {
@@ -152,7 +159,21 @@ export function App() {
   const [tab, setTab] = useState<ListTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [openPop, setOpenPop] = useState<null | 'picker' | 'quick' | 'actions' | 'new'>(null);
+  const [openPop, setOpenPop] = useState<null | 'picker' | 'quick' | 'actions' | 'new' | 'attachment'>(null);
+  const [interfacePrefs, setInterfacePrefs] = useState(DEFAULT_INTERFACE);
+  const [reactionPrefs, setReactionPrefs] = useState(DEFAULT_REACTIONS);
+  const [settings, setSettings] = useState<'interface' | 'reactions' | null>(null);
+  const [quickReactionId, setQuickReactionId] = useState<string | null>(null);
+  const [fullReactionId, setFullReactionId] = useState<string | null>(null);
+  const [reactionDetailsId, setReactionDetailsId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [desktopDock, setDesktopDock] = useState(() => window.matchMedia?.('(min-width: 1000px)').matches ?? false);
+  const reactionRequests = useRef(new Set<string>());
+  const messagePointer = useRef<string | null>(null);
+  const preferenceWrites = useRef(Promise.resolve());
+  const activeMessageRequest = useRef(0);
+  const activeConvRef = useRef(activeConvId);
+  activeConvRef.current = activeConvId;
 
   // Composer State
   const [draft, setDraft] = useState('');
@@ -160,7 +181,6 @@ export function App() {
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Emoji & Stickers
@@ -294,8 +314,10 @@ export function App() {
 
   // Load conversation messages
   const loadConversationMessages = useCallback(async (convId: string, markRead = true) => {
+    const request = ++activeMessageRequest.current;
     try {
       const res = await api.getMessages(convId, markRead);
+      if (activeConvRef.current !== convId || request !== activeMessageRequest.current) return;
       setMessages(res.messages);
       setPendingTransfer(res.pendingTransfer);
       setTransferAudit(res.transferAudit);
@@ -307,11 +329,22 @@ export function App() {
     }
   }, [pushToast]);
 
+  const applyReaction = useCallback(({ conversationId, messageId, userId, emoji }: ReactionChange) => {
+    if (activeConvRef.current !== conversationId) return;
+    setMessages((previous) => previous.map((message) => {
+      if (message.id !== messageId) return message;
+      const reactions = (message.reactions || []).filter((reaction) => reaction.userId !== userId);
+      if (emoji) reactions.push({ userId, emoji });
+      return { ...message, reactions };
+    }));
+  }, []);
+
   // Bootstrap authentication (auto-sign into demo Admin on fresh local launch)
   const bootstrapSession = useCallback(
     async (explicitUserId?: string) => {
       setBootError('');
       try {
+        if (explicitUserId) await preferenceWrites.current;
         const usersRes = await api.getDemoUsers();
         setDemoUsers(usersRes.users);
 
@@ -328,6 +361,8 @@ export function App() {
         const me = await api.me();
         setUser(me.user);
         setTheme(me.preferences.theme);
+        setInterfacePrefs(me.preferences.interface || DEFAULT_INTERFACE);
+        setReactionPrefs(me.preferences.reactions || DEFAULT_REACTIONS);
         setEmojiPrefs(me.emojiPreferences);
         setWhatsappStatus(me.whatsapp);
 
@@ -343,6 +378,8 @@ export function App() {
             const me = await api.me();
             setUser(me.user);
             setTheme(me.preferences.theme);
+            setInterfacePrefs(me.preferences.interface || DEFAULT_INTERFACE);
+            setReactionPrefs(me.preferences.reactions || DEFAULT_REACTIONS);
             setEmojiPrefs(me.emojiPreferences);
             setWhatsappStatus(me.whatsapp);
             await Promise.all([loadOrganizations(), loadStickers()]);
@@ -378,11 +415,23 @@ export function App() {
 
   // Load messages when activeConvId changes
   useEffect(() => {
+    setQuickReactionId(null);
+    setFullReactionId(null);
+    setReactionDetailsId(null);
+    setInspectorOpen(false);
     if (!activeConvId) return;
     setPendingAttachment(null);
     setOpenPop(null);
     void loadConversationMessages(activeConvId, true);
   }, [activeConvId, loadConversationMessages]);
+
+  useEffect(() => {
+    const query = window.matchMedia?.('(min-width: 1000px)');
+    if (!query) return;
+    const change = () => setDesktopDock(query.matches);
+    query.addEventListener?.('change', change);
+    return () => query.removeEventListener?.('change', change);
+  }, []);
 
   // Real-time WebSocket subscription
   useEffect(() => {
@@ -390,6 +439,21 @@ export function App() {
     if (!authReady || !user || !token) return;
 
     const disconnect = connectRealtime(token, (ev) => {
+      if (ev.type === 'connected') {
+        if (activeConvRef.current) void loadConversationMessages(activeConvRef.current, false);
+        return;
+      }
+      if (ev.type === 'message:reaction') {
+        if (ev.organizationId === activeOrgId) {
+          const change = ev.payload as ReactionChange;
+          if (change.conversationId === activeConvRef.current) {
+            applyReaction(change);
+            // Refresh the authoritative snapshot if a timeline request was already in flight.
+            void loadConversationMessages(change.conversationId, false);
+          }
+        }
+        return;
+      }
       if (ev.type === 'organization:updated') {
         void loadOrganizations();
         return;
@@ -416,7 +480,7 @@ export function App() {
     });
 
     return disconnect;
-  }, [authReady, user, activeOrgId, activeConvId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, pushToast]);
+  }, [authReady, user, activeOrgId, activeConvId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, applyReaction, pushToast]);
 
   // Auto-refresh pending transfer right after server deadline passes
   useEffect(() => {
@@ -504,15 +568,16 @@ export function App() {
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return conversations.filter((c) => {
-      if (tab === 'need' && !needsReply(c)) return false;
-      if (tab === 'mine' && c.ownerUserId !== user?.id) return false;
       if (tab === 'groups' && !c.isGroup) return false;
       if (q && !(c.name + ' ' + c.phone + ' ' + (c.lastMessagePreview || '') + ' ' + c.tags.join(' ')).toLowerCase().includes(q)) {
         return false;
       }
       return true;
+    }).sort((a, b) => {
+      const overdue = (c: Conversation) => c.status === 'open' && !!c.reminderDueAt && c.reminderDueAt < nowTick;
+      return Number(overdue(b)) - Number(overdue(a)) || Number(needsReply(b)) - Number(needsReply(a));
     });
-  }, [conversations, tab, searchQuery, needsReply, user?.id]);
+  }, [conversations, tab, searchQuery, needsReply, nowTick]);
 
   const summaryCounts = useMemo(() => {
     const needCount = conversations.filter(needsReply).length;
@@ -526,11 +591,54 @@ export function App() {
   const handleChangeTheme = async (next: ThemePreference) => {
     setTheme(next);
     try {
-      await api.updatePreferences(next);
+      await api.updatePreferences({ theme: next });
     } catch {
       // kept in localStorage
     }
   };
+
+  const savePersonalization = (patch: PreferencesPatch) => {
+    if (patch.interface) setInterfacePrefs((previous) => ({ ...previous, ...patch.interface }));
+    if (patch.reactions) setReactionPrefs((previous) => ({ ...previous, ...patch.reactions }));
+    const token = getStoredToken();
+    preferenceWrites.current = preferenceWrites.current.then(async () => {
+      if (!token || token !== getStoredToken()) return;
+      try {
+        await api.updatePreferences(patch);
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : 'Не удалось сохранить настройки.', 'error');
+      }
+    });
+  };
+
+  const reactToMessage = async (message: Message, emoji: string, toggle = true) => {
+    if (!user || message.conversationId !== activeConvId || !isReactionEmoji(emoji) || reactionRequests.current.has(message.id)) return;
+    const current = message.reactions?.find((reaction) => reaction.userId === user.id)?.emoji;
+    if (!toggle && current === emoji) return;
+    reactionRequests.current.add(message.id);
+    try {
+      applyReaction(await api.setReaction(message.conversationId, message.id, toggle && current === emoji ? null : emoji));
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : 'Не удалось сохранить реакцию.', 'error');
+    } finally {
+      reactionRequests.current.delete(message.id);
+    }
+  };
+
+  const inspectorVisible = Boolean(activeConv && section === 'dialogs' && inspectorOpen);
+  const gestureEnabled = interfacePrefs.gestures && interfacePrefs.mode !== 'standard';
+  const layout = useWorkspaceLayout({
+    ready: authReady && Boolean(user) && activePage === 'workspace',
+    docked: desktopDock && inspectorVisible,
+    inspectorOpen: inspectorVisible,
+    preferences: interfacePrefs,
+    onInspectorChange: setInspectorOpen,
+    onWidths: (widths) => savePersonalization({ interface: { widths } }),
+  });
+  const reactorNames = useMemo(() => new Map(orgMembers.map((member) => [member.userId, member.name])), [orgMembers]);
+  const setAttachmentOpen = useCallback((open: boolean) => {
+    setOpenPop((previous) => open ? 'attachment' : previous === 'attachment' ? null : previous);
+  }, []);
 
   const handleInsertEmoji = (emoji: string) => {
     const ta = textareaRef.current;
@@ -789,9 +897,16 @@ export function App() {
   const activeOrg = organizations.find((o) => o.id === activeOrgId) || null;
   const canAcceptTransfer =
     pendingTransfer && (pendingTransfer.toUserId === user.id || activeOrg?.myRole === 'admin');
+  const emojiLibrary = { emojiPrefs, onToggleFavoriteEmoji: handleToggleFavoriteEmoji, onChangeSkinTone: handleChangeSkinTone };
+  const fullReactionMessage = messages.find((message) => message.id === fullReactionId && message.conversationId === activeConvId);
+  const reactionDetails = messages.find((message) => message.id === reactionDetailsId && message.conversationId === activeConvId)?.reactions;
+  const canDoubleReact = (target: EventTarget) => reactionPrefs.doubleClick && messagePointer.current === 'mouse' &&
+    target instanceof Element && !target.closest('button, a, input, select, textarea, audio, video, img, .nx-video-card, [contenteditable], [data-no-double-reaction]') &&
+    !window.getSelection()?.toString();
 
   return (
-    <div className={`nx-shell ${mobileOpen ? 'mobile-open' : ''}`}>
+    <div ref={layout.shell} className={`nx-shell ${mobileOpen ? 'mobile-open' : ''}`}
+      data-inspector-open={inspectorVisible} data-animation={interfacePrefs.animation} data-interaction-mode={interfacePrefs.mode}>
       {/* =====================================================================
           LEFT SIDEBAR — Swiss Terminal Navigation & Conversation Queue
          ===================================================================== */}
@@ -853,7 +968,7 @@ export function App() {
               </div>
 
               {/* P0: Compact 3-dot settings menu replacing standalone theme toggle */}
-              <SettingsMenu theme={theme} onChangeTheme={handleChangeTheme} onOpenHelp={openHelpPage} />
+              <SettingsMenu theme={theme} onChangeTheme={handleChangeTheme} onOpenHelp={openHelpPage} onOpenInteraction={setSettings} />
             </div>
           </div>
 
@@ -929,8 +1044,6 @@ export function App() {
               {(
                 [
                   ['all', 'Все'],
-                  ['need', 'Ответить'],
-                  ['mine', 'Мои'],
                   ['groups', 'Группы'],
                 ] as Array<[ListTab, string]>
               ).map(([k, label]) => (
@@ -941,9 +1054,6 @@ export function App() {
                   onClick={() => setTab(k)}
                 >
                   <span>{label}</span>
-                  {k === 'need' && summaryCounts.needCount > 0 && (
-                    <span className="nx-pill-count">{summaryCounts.needCount}</span>
-                  )}
                 </button>
               ))}
             </div>
@@ -983,6 +1093,7 @@ export function App() {
                         </div>
                         <div className="nx-chips">
                           {dueChip && <span className={`nx-chip ${dueChip.overdue ? 'red' : 'amber'}`}>{dueChip.text}</span>}
+                          {need && <span className="nx-chip amber">Ответить</span>}
                           {nonReplyTag && (
                             <span className={`nx-chip ${nonReplyTag === 'Жалоба' || nonReplyTag === 'Возврат' ? 'red' : ''}`}>
                               {nonReplyTag}
@@ -1032,12 +1143,15 @@ export function App() {
             <UserCheck size={14} style={{ color: 'var(--ink-muted)', flex: 'none' }} />
           </button>
         </div>
+        {interfacePrefs.resize && <div className="nx-panel-divider nx-panel-divider-left" {...layout.divider('sidebar')} />}
       </aside>
 
       {/* =====================================================================
           MAIN PANE — Broadcast Workspace OR Conversation Timeline
          ===================================================================== */}
       <main className="nx-main">
+        {inspectorVisible && desktopDock && interfacePrefs.resize &&
+          <div className="nx-panel-divider nx-panel-divider-right" {...layout.divider('inspector')} />}
         <div className="nx-mobile-demo-notice"><PublicDemoNotice /></div>
         {section === 'broadcasts' ? (
           <>
@@ -1094,7 +1208,12 @@ export function App() {
               <button
                 type="button"
                 className="nx-btn nx-btn-ghost nx-btn-icon nx-back-btn"
-                onClick={() => setMobileOpen(false)}
+                onClick={() => {
+                  setMobileOpen(false);
+                  setInspectorOpen(false);
+                  setOpenPop(null);
+                  setQuickReactionId(null);
+                }}
                 aria-label="К списку диалогов"
               >
                 <ArrowLeft size={18} />
@@ -1120,8 +1239,12 @@ export function App() {
               </div>
 
               <div className="nx-head-actions">
+                <button type="button" className={`nx-btn nx-btn-icon ${inspectorVisible ? 'active' : ''}`}
+                  aria-label="Панель контакта" aria-controls="nx-contact-inspector" aria-expanded={inspectorVisible}
+                  title="Панель контакта" onClick={() => setInspectorOpen(!inspectorVisible)}><PanelRight size={16} /></button>
                 {activeConv.status === 'open' && (
-                  <button type="button" className="nx-btn nx-btn-primary nx-btn-sm" onClick={handleCompleteConversation}>
+                  <button type="button" className="nx-btn nx-btn-primary nx-btn-sm nx-finish-chat" onClick={handleCompleteConversation}
+                    aria-label="Завершить диалог" title="Завершить диалог">
                     <CheckCircle2 size={14} />
                     <span>Завершить диалог</span>
                   </button>
@@ -1384,7 +1507,7 @@ export function App() {
 
             {/* Messages Timeline */}
             <div className="nx-messages">
-              {messages.map((m) => {
+              {messages.filter((message) => message.conversationId === activeConvId).map((m) => {
                 if (m.direction === 'sys') {
                   return (
                     <div key={m.id} id={`msg-${m.id}`} className="nx-msg-row sys">
@@ -1405,7 +1528,10 @@ export function App() {
                     id={`msg-${m.id}`}
                     className={`nx-msg-row ${m.direction} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
                   >
-                    <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}>
+                    <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
+                      onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
+                      onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
+                      onDoubleClick={(event) => { if (canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
                       {m.forwarded && (
                         <div className="nx-msg-fwd">
                           <Forward size={11} />
@@ -1444,7 +1570,7 @@ export function App() {
                       )}
 
                       {m.attachment?.kind === 'document' && (
-                        <div className="nx-doc-card">
+                        <div className="nx-doc-card" data-no-double-reaction>
                           <FileText size={18} style={{ flex: 'none' }} />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -1466,7 +1592,7 @@ export function App() {
                       )}
 
                       {m.voice && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 210 }}>
+                        <div data-no-double-reaction style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 210 }}>
                           <button
                             type="button"
                             className="nx-btn nx-btn-primary nx-btn-icon"
@@ -1513,7 +1639,14 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="nx-msg-actions">
+                    <ReactionChips reactions={m.reactions || []} currentId={user.id} names={reactorNames}
+                      onSelect={(emoji) => void reactToMessage(m, emoji)} />
+                    <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
+                      <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
+                        open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}
+                        onSelect={(emoji) => void reactToMessage(m, emoji)} onMore={() => setFullReactionId(m.id)} />
+                      {!!m.reactions?.length && <button type="button" className="nx-msg-act-btn" aria-label="Кто отреагировал"
+                        title="Кто отреагировал" onClick={() => setReactionDetailsId(m.id)}><Users size={13} /></button>}
                       {m.text && (
                         <button
                           type="button"
@@ -1721,30 +1854,12 @@ export function App() {
                       <Smile size={18} />
                     </button>
 
-                    <button
-                      type="button"
-                      className="nx-btn nx-btn-ghost nx-btn-icon"
-                      title="Прикрепить фото, документ или видео (до 20 сек)"
-                      aria-label="Прикрепить файл"
-                      disabled={uploadingMedia}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <Paperclip size={17} />
-                    </button>
-
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*,video/mp4,video/webm,video/quicktime,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip"
-                      hidden
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (!file) return;
+                    <AttachmentMenu open={openPop === 'attachment'} disabled={uploadingMedia}
+                      onOpenChange={setAttachmentOpen} onFile={async (file) => {
+                        const conversationId = activeConvId;
                         const uploaded = await handleUploadAttachment(file);
-                        if (uploaded) setPendingAttachment(uploaded);
-                      }}
-                    />
+                        if (uploaded && activeConvRef.current === conversationId) setPendingAttachment(uploaded);
+                      }} />
 
                     <button
                       type="button"
@@ -1791,7 +1906,58 @@ export function App() {
             </div>
           </>
         )}
+        {activeConv && section === 'dialogs' && gestureEnabled && !inspectorVisible &&
+          <div className="nx-inspector-gesture nx-inspector-gesture-open" aria-hidden="true" {...layout.gesture} />}
       </main>
+
+      {activeConv && section === 'dialogs' && (
+        <aside id="nx-contact-inspector" className="nx-contact-inspector" aria-label="Панель контакта" inert={!inspectorVisible}>
+          {gestureEnabled && inspectorVisible && <div className="nx-inspector-gesture nx-inspector-gesture-close" aria-hidden="true" {...layout.gesture} />}
+          <div className="nx-inspector-inner">
+            <div className="nx-inspector-header">
+              <h2>Контакт</h2>
+              <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" aria-label="Закрыть панель контакта" onClick={() => setInspectorOpen(false)}><X size={16} /></button>
+            </div>
+            <div className="nx-inspector-identity"><div className="nx-avatar">{getInitials(activeConv.name)}</div><strong>{activeConv.name}</strong></div>
+            <dl className="nx-inspector-details">
+              {activeConv.phone && <><dt>Телефон</dt><dd>{activeConv.phone}</dd></>}
+              {activeConv.kind && <><dt>Роль</dt><dd>{activeConv.kind}</dd></>}
+              <dt>Ответственный</dt><dd>{activeConv.ownerName}</dd>
+              {activeConv.isGroup && <><dt>Участники</dt><dd>{activeConv.memberCount}</dd></>}
+            </dl>
+            <div className="nx-chips">{activeConv.tags.map((tag) => <span key={tag} className="nx-chip">{tag}</span>)}</div>
+            <button type="button" className="nx-btn nx-btn-sm" onClick={() => setModal({ type: 'rename_contact' })}>Переименовать контакт</button>
+            {conversationMedia.length > 0 && <div>
+              <div className="nx-section-label">Вложения</div>
+              {conversationMedia.map((media, i) => <a className="nx-inspector-media" key={`${media.id}-${i}`} href={resolveDownloadUrl(media.url)} download={media.fileName}>
+                <Download size={13} /> <span>{media.fileName}</span>
+              </a>)}
+            </div>}
+          </div>
+        </aside>
+      )}
+
+      {settings && <InteractionDialog title={settings === 'interface' ? 'Управление интерфейсом' : 'Реакции на сообщения'} onClose={() => setSettings(null)}>
+        {settings === 'interface'
+          ? <InterfaceSettings value={interfacePrefs} onChange={(patch) => savePersonalization({ interface: patch })} />
+          : <ReactionSettings value={reactionPrefs} library={emojiLibrary} onChange={(patch) => savePersonalization({ reactions: patch })} />}
+      </InteractionDialog>}
+
+      {fullReactionMessage && <InteractionDialog title="Реакция на сообщение" onClose={() => setFullReactionId(null)}>
+        <div className="nx-inline-emoji"><EmojiLibrary {...emojiLibrary} onSelectEmoji={(emoji) => {
+          if (!isReactionEmoji(emoji)) return;
+          void reactToMessage(fullReactionMessage, emoji);
+          setFullReactionId(null);
+        }} /></div>
+      </InteractionDialog>}
+
+      {reactionDetails && <InteractionDialog title="Кто отреагировал" onClose={() => setReactionDetailsId(null)}>
+        <ul className="nx-reactor-list">
+          {reactionDetails.map(({ emoji, userId }) => (
+            <li key={userId}><span>{emoji}</span>{userId === user.id ? 'Вы' : reactorNames.get(userId) || 'Участник'}</li>
+          ))}
+        </ul>
+      </InteractionDialog>}
 
       {/* =====================================================================
           MODALS

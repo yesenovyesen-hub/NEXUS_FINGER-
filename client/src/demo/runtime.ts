@@ -6,6 +6,7 @@ import { CoreStore } from '../../../server/src/db/coreStore';
 import { TransferService } from '../../../server/src/services/transferService';
 import type { DatabaseState, User, Message, Conversation, Sticker } from '../../../server/src/types';
 import type { RealtimeHub } from '../../../server/src/realtime/wsHub';
+import { isReactionEmoji, parsePreferencesPatch } from '../../../server/src/interactionPreferences';
 
 type Event = { type: string; organizationId?: string; payload: unknown };
 const listeners = new Set<(event: Event) => void>();
@@ -105,7 +106,10 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
     return { user: safeUser(current()), preferences: store.getUserPreferences(current().id), emojiPreferences: store.getEmojiPrefs(current().id), whatsapp };
   }
   current();
-  if (parts[0] === 'preferences') result = { preferences: store.updateUserPreferences(current().id, body) };
+  if (parts[0] === 'preferences') {
+    const patch = parsePreferencesPatch(body) || fail('Недопустимые настройки пользователя.');
+    result = { preferences: store.updateUserPreferences(current().id, patch) };
+  }
   else if (parts[0] === 'emojis') result = { emojiPreferences: store.updateEmojiPrefs(current().id, body) };
   else if (parts[0] === 'organizations' && parts.length === 1) {
     if (method === 'GET') result = { organizations: store.getOrganizationsForUser(current().id, false).map((o) => {
@@ -162,9 +166,22 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
     const c = conv(parts[1]);
     const action = parts[2];
     if (!action) result = { conversation: store.updateConversation(c.id, body) };
-    else if (action === 'messages' && method === 'GET') {
+    else if (action === 'messages' && parts[4] === 'reaction' && method === 'PUT') {
+      const message = store.getMessageById(parts[3]);
+      if (!message || message.conversationId !== c.id || message.organizationId !== c.organizationId || message.direction === 'sys') {
+        return fail('Сообщение недоступно для реакций.', 404);
+      }
+      const emoji: unknown = body?.emoji;
+      if (emoji !== null && !isReactionEmoji(emoji)) return fail('Выберите один эмодзи.');
+      const userId = current().id;
+      const change = { conversationId: c.id, messageId: message.id, userId, emoji };
+      store.setMessageReaction(message.id, userId, emoji);
+      await saving;
+      emit(c.organizationId, 'message:reaction', change);
+      return change;
+    } else if (action === 'messages' && method === 'GET') {
       if (url.searchParams.get('markRead') !== '0') store.updateConversation(c.id, { unreadCount: 0 });
-      result = { conversation: decorate(c), messages: store.getMessagesForConversation(c.id), pendingTransfer: store.getPendingTransferForConversation(c.id) || null, transferAudit: store.getTransferAuditForConversation(c.id) };
+      result = { conversation: decorate(c), messages: store.getMessagesWithReactions(c.id), pendingTransfer: store.getPendingTransferForConversation(c.id) || null, transferAudit: store.getTransferAuditForConversation(c.id) };
     } else if (action === 'messages' || action === 'incoming') {
       if (action === 'messages' && c.status === 'done') fail('Сначала откройте завершённый диалог', 409);
       const sticker = store.getStickersForUser(current().id).find((s) => s.id === body.stickerId);

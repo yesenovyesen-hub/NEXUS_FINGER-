@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
-import { demoRequest } from './runtime';
+import { demoRequest, subscribeDemo } from './runtime';
 
 afterEach(() => vi.useRealTimers());
 beforeAll(() => {
@@ -13,6 +13,30 @@ async function login(userId = 'u_admin') {
 const post = (path: string, body = {}) => demoRequest(path, { method: 'POST', body: JSON.stringify(body) }) as Promise<any>;
 
 describe('isolated public demo', () => {
+  it('shares reaction and preference behavior without a backend', async () => {
+    await login();
+    const { messages } = await demoRequest('/api/conversations/conv_1/messages') as any;
+    const message = messages.find((m: any) => m.direction !== 'sys');
+    const events = vi.fn();
+    const stop = subscribeDemo(events);
+    const write = (method: string, path: string, body: unknown) => demoRequest(path, { method, body: JSON.stringify(body) }) as Promise<any>;
+    const path = `/api/conversations/conv_1/messages/${message.id}/reaction`;
+    try {
+      await write('PATCH', '/api/preferences', { reactions: { quick: ['💡', '❤️', '🔥', '😂', '✅'] }, interface: { mode: 'combined' } });
+      await write('PUT', path, { emoji: '👍' });
+      await write('PUT', path, { emoji: '❤️' });
+      const snapshot = await demoRequest('/api/conversations/conv_1/messages') as any;
+      expect(snapshot.messages.find((m: any) => m.id === message.id).reactions).toEqual([{ userId: 'u_admin', emoji: '❤️' }]);
+      expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'message:reaction', organizationId: 'org_college' }));
+      await expect(write('PUT', path, { emoji: 'bad' })).rejects.toThrow();
+      await write('PUT', path, { emoji: null });
+      expect((await demoRequest('/api/auth/me') as any).preferences.reactions.quick[0]).toBe('💡');
+      await login('u_dana');
+      expect((await demoRequest('/api/auth/me') as any).preferences.interface.mode).toBe('standard');
+    } finally {
+      stop();
+    }
+  });
   it('uses fictional data, no credential hashes and no real integration', async () => {
     await login();
     const health = await demoRequest('/api/health') as any;

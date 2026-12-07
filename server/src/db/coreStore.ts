@@ -1,4 +1,5 @@
 import type { Broadcast, Contact, Conversation, CustomLabel, DatabaseState, EmojiPreferences, MediaAttachment, Message, Organization, OrganizationMembership, QuickReply, Sticker, StickerPack, TransferAuditRecord, TransferRequest, User, UserPreferences, UserStickerState } from '../types.js';
+import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, type PreferencesPatch } from '../interactionPreferences.js';
 
 export class CoreStore {
   constructor(protected state: DatabaseState, private readonly save: (state: DatabaseState) => void = () => {}) {}
@@ -99,6 +100,28 @@ export class CoreStore {
 
   getMessageById(id: string): Message | undefined {
     return this.state.messages.find((m) => m.id === id);
+  }
+
+  getMessagesWithReactions(conversationId: string) {
+    const messages = this.getMessagesForConversation(conversationId);
+    const byId = new Map(messages.map((message) => [message.id, { ...message, reactions: [] as Array<{ userId: string; emoji: string }> }]));
+    for (const { messageId, userId, emoji } of this.state.messageReactions || []) {
+      byId.get(messageId)?.reactions.push({ userId, emoji });
+    }
+    return [...byId.values()];
+  }
+
+  setMessageReaction(messageId: string, userId: string, emoji: string | null) {
+    const reactions = (this.state.messageReactions ??= []);
+    const index = reactions.findIndex((record) => record.messageId === messageId && record.userId === userId);
+    if (emoji === null) {
+      if (index !== -1) reactions.splice(index, 1);
+    } else if (index === -1) {
+      reactions.push({ messageId, userId, emoji });
+    } else {
+      reactions[index].emoji = emoji;
+    }
+    this.persist();
   }
 
   addMessage(msg: Message) {
@@ -316,14 +339,18 @@ export class CoreStore {
       this.state.userPreferences.push(pref);
       this.persist();
     }
-    return pref;
+    return { ...pref, interface: { ...DEFAULT_INTERFACE, ...pref.interface }, reactions: { ...DEFAULT_REACTIONS, ...pref.reactions } };
   }
 
-  updateUserPreferences(userId: string, patch: Partial<UserPreferences>): UserPreferences {
-    const pref = this.getUserPreferences(userId);
-    Object.assign(pref, patch, { updatedAt: new Date().toISOString() });
+  updateUserPreferences(userId: string, patch: PreferencesPatch): UserPreferences {
+    const current = this.getUserPreferences(userId);
+    const pref = this.state.userPreferences.find((p) => p.userId === userId)!;
+    if (patch.theme) pref.theme = patch.theme;
+    if (patch.interface) pref.interface = { ...DEFAULT_INTERFACE, ...current.interface, ...patch.interface };
+    if (patch.reactions) pref.reactions = { ...DEFAULT_REACTIONS, ...current.reactions, ...patch.reactions };
+    pref.updatedAt = new Date().toISOString();
     this.persist();
-    return pref;
+    return this.getUserPreferences(userId);
   }
 
   // --- Webhook Deduplication ---

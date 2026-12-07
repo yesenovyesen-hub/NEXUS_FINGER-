@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Monitor, Moon, MoreVertical, Sun } from 'lucide-react';
+import { BookOpen, Check, Monitor, Moon, MoreVertical, SlidersHorizontal, SmilePlus, Sun } from 'lucide-react';
 import type { ThemePreference } from '../types';
 
 interface SettingsMenuProps {
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onOpenHelp: () => void;
+  onOpenInteraction: (section: 'interface' | 'reactions') => void;
 }
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.ReactNode }> = [
@@ -14,7 +15,7 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'system', label: 'Системная', icon: <Monitor size={14} /> },
 ];
 
-export const SettingsMenu: React.FC<SettingsMenuProps> = ({ theme, onChangeTheme, onOpenHelp }) => {
+export const SettingsMenu: React.FC<SettingsMenuProps> = ({ theme, onChangeTheme, onOpenHelp, onOpenInteraction }) => {
   const [open, setOpen] = useState(false);
   const [themeExpanded, setThemeExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -113,6 +114,13 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({ theme, onChangeTheme
                 ))}
               </div>
             )}
+
+            <button type="button" role="menuitem" className="nx-menu-item" onClick={() => { setOpen(false); onOpenInteraction('interface'); }}>
+              <span className="nx-menu-item-left"><SlidersHorizontal size={15} />Управление интерфейсом</span>
+            </button>
+            <button type="button" role="menuitem" className="nx-menu-item" onClick={() => { setOpen(false); onOpenInteraction('reactions'); }}>
+              <span className="nx-menu-item-left"><SmilePlus size={15} />Реакции на сообщения</span>
+            </button>
 
             {/* Option 2: Справки (About & Help page with interactive ASCII experience) */}
             <button

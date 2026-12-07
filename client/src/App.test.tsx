@@ -12,7 +12,7 @@ describe('NEXUS 2.0 Frontend Components', () => {
   it('SettingsMenu renders Тема (Светлая/Тёмная/Системная) and active Справки, closing on Escape', () => {
     const onChangeTheme = vi.fn();
     const onOpenHelp = vi.fn();
-    render(<SettingsMenu theme="system" onChangeTheme={onChangeTheme} onOpenHelp={onOpenHelp} />);
+    render(<SettingsMenu theme="system" onChangeTheme={onChangeTheme} onOpenHelp={onOpenHelp} onOpenInteraction={vi.fn()} />);
 
     const trigger = screen.getByRole('button', { name: 'Меню настроек' });
     fireEvent.click(trigger);
@@ -376,7 +376,7 @@ describe('NEXUS 2.0 Frontend Components', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Открыть эмодзи и стикеры' }));
     const searchInput = screen.getByPlaceholderText(/Поиск эмодзи/i);
     fireEvent.change(searchInput, { target: { value: 'огонь' } });
-    fireEvent.click(screen.getByText('🔥'));
+    fireEvent.click(screen.getByRole('button', { name: '🔥' }));
 
     expect(textarea.value).toBe('Привет🔥 мир');
 

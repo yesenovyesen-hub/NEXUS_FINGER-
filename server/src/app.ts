@@ -24,6 +24,7 @@ import {
 } from './storage/mediaStorage.js';
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
 import type { BroadcastRecipient, MediaAttachment, Message, Sticker } from './types.js';
+import { isReactionEmoji, parsePreferencesPatch } from './interactionPreferences.js';
 
 const MAX_VIDEO_SECONDS = Number(process.env.MEDIA_MAX_VIDEO_SECONDS || 20);
 const MAX_UPLOAD_BYTES = Number(process.env.MEDIA_MAX_UPLOAD_MB || 25) * 1024 * 1024;
@@ -195,15 +196,12 @@ export function createNexusApp(deps: {
   // 3. User Preferences (Theme)
   // ===========================================================================
   app.patch('/api/preferences', requireAuth, (req: AuthenticatedRequest, res) => {
-    const schema = z.object({
-      theme: z.enum(['light', 'dark', 'system']),
-    });
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Недопустимое значение темы.' });
+    const patch = parsePreferencesPatch(req.body);
+    if (!patch) {
+      res.status(400).json({ error: 'Недопустимые настройки пользователя.' });
       return;
     }
-    const updated = store.updateUserPreferences(req.user!.id, { theme: parsed.data.theme });
+    const updated = store.updateUserPreferences(req.user!.id, patch);
     res.json({ preferences: updated });
   });
 
@@ -506,7 +504,7 @@ export function createNexusApp(deps: {
       });
     }
 
-    const messages = store.getMessagesForConversation(conv.id);
+    const messages = store.getMessagesWithReactions(conv.id);
     const pendingTransfer = store.getPendingTransferForConversation(conv.id) ?? null;
     const transferAudit = store.getTransferAuditForConversation(conv.id);
     res.json({
@@ -515,6 +513,30 @@ export function createNexusApp(deps: {
       pendingTransfer,
       transferAudit,
     });
+  });
+
+  app.put('/api/conversations/:id/messages/:messageId/reaction', requireAuth, (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv) { res.status(404).json({ error: 'Диалог не найден.' }); return; }
+    const userId = req.user!.id;
+    if (!getOrgRole(store, userId, conv.organizationId)) {
+      res.status(403).json({ error: 'Нет доступа к диалогу другой организации.' });
+      return;
+    }
+    const message = store.getMessageById(req.params.messageId);
+    if (!message || message.conversationId !== conv.id || message.organizationId !== conv.organizationId || message.direction === 'sys') {
+      res.status(404).json({ error: 'Сообщение недоступно для реакций.' });
+      return;
+    }
+    const emoji: unknown = req.body?.emoji;
+    if (emoji !== null && !isReactionEmoji(emoji)) {
+      res.status(400).json({ error: 'Выберите один эмодзи.' });
+      return;
+    }
+    store.setMessageReaction(message.id, userId, emoji);
+    const change = { conversationId: conv.id, messageId: message.id, userId, emoji };
+    hub.broadcastToOrg(conv.organizationId, 'message:reaction', change);
+    res.json(change);
   });
 
   // CRITICAL FIX: Block sending messages when conversation is completed!

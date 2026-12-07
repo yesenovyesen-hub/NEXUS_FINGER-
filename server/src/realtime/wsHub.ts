@@ -8,6 +8,7 @@ export interface WsEvent {
     | 'connected'
     | 'message:new'
     | 'message:updated'
+    | 'message:reaction'
     | 'conversation:updated'
     | 'transfer:requested'
     | 'transfer:accepted'

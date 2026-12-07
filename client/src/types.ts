@@ -1,3 +1,5 @@
+import type { MessageReaction } from '../../server/src/interactionPreferences';
+
 export type Role = 'admin' | 'manager' | 'employee';
 export type OrgCategory = 'edu' | 'sales' | 'support' | 'other';
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -48,6 +50,7 @@ export interface MediaAttachment {
 }
 
 export interface Message {
+  reactions?: MessageReaction[];
   id: string;
   conversationId: string;
   organizationId: string;
@@ -67,6 +70,13 @@ export interface Message {
   deliveryStatus?: 'local_simulated' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
   createdAt: string;
   timeLabel: string;
+}
+
+export interface ReactionChange {
+  conversationId: string;
+  messageId: string;
+  userId: string;
+  emoji: string | null;
 }
 
 export interface TransferRequest {

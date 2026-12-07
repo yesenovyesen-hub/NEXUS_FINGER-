@@ -2,14 +2,21 @@ import { it, expect } from 'vitest';
 import http from 'node:http';
 import { once } from 'node:events';
 import WebSocket from 'ws';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createNexusApp } from '../app.js';
 import { NexusStore } from '../db/store.js';
 import { signToken } from '../auth/authService.js';
+import { LocalStorageAdapter } from '../storage/mediaStorage.js';
 import { RealtimeHub } from './wsHub.js';
 
 it('authenticates real WebSocket connections and isolates organization events', async () => {
   const store = new NexusStore(null);
   const hub = new RealtimeHub(store);
-  const server = http.createServer();
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-ws-test-'));
+  const { app, transfers } = createNexusApp({ store, hub, storage: new LocalStorageAdapter(temp) });
+  const server = http.createServer(app);
   hub.attach(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -30,8 +37,16 @@ it('authenticates real WebSocket connections and isolates organization events', 
     const danaEvents: string[] = [];
     dana.on('message', (data) => danaEvents.push(String(data)));
     const event = once(admin, 'message');
-    hub.broadcastToOrg('org_sales', 'conversation:updated', { test: true });
-    expect(JSON.parse(String((await event)[0])).organizationId).toBe('org_sales');
+    const message = store.getMessagesForConversation('conv_31').find((m) => m.direction !== 'sys')!;
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/conversations/conv_31/messages/${message.id}/reaction`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${signToken(store.getUserById('u_admin')!)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ emoji: '🔥' }),
+    });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(String((await event)[0]))).toMatchObject({
+      type: 'message:reaction', organizationId: 'org_sales', payload: { userId: 'u_admin', emoji: '🔥', messageId: message.id },
+    });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(danaEvents).toEqual([]);
     const unauthorized = new WebSocket(`${url}?token=invalid`);
@@ -40,7 +55,9 @@ it('authenticates real WebSocket connections and isolates organization events', 
     expect(close[0]).toBe(4401);
   } finally {
     sockets.forEach((socket) => socket.terminate());
+    transfers.dispose();
     hub.close();
     server.close();
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });

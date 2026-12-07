@@ -1,3 +1,5 @@
+import type { InterfacePreferences, ReactionPreferences, MessageReaction } from './interactionPreferences.js';
+
 export type Role = 'admin' | 'manager' | 'employee';
 export type OrgCategory = 'edu' | 'sales' | 'support' | 'other';
 export type ConversationStatus = 'open' | 'done';
@@ -250,6 +252,8 @@ export interface Broadcast {
 export interface UserPreferences {
   userId: string;
   theme: ThemePreference;
+  interface?: InterfacePreferences;
+  reactions?: ReactionPreferences;
   updatedAt: string;
 }
 
@@ -260,6 +264,7 @@ export interface DatabaseState {
   contacts: Contact[];
   conversations: Conversation[];
   messages: Message[];
+  messageReactions?: Array<MessageReaction & { messageId: string }>;
   media: MediaAttachment[];
   transferRequests: TransferRequest[];
   transferAuditHistory: TransferAuditRecord[];
