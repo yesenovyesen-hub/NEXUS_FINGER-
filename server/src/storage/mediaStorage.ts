@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import type { Pool } from 'pg';
 
 export interface StoredObject {
-  storageDriver: 'local' | 's3';
+  storageDriver: 'local' | 's3' | 'postgres';
   storageKey: string;
   sizeBytes: number;
 }
 
 export interface MediaStorageAdapter {
-  readonly driver: 'local' | 's3';
+  readonly driver: 'local' | 's3' | 'postgres';
   put(buffer: Buffer, ext: string, mimeType: string): Promise<StoredObject>;
   getStream(storageKey: string): fs.ReadStream | null;
   getBuffer(storageKey: string): Promise<Buffer | null>;
@@ -180,7 +181,53 @@ export class S3StorageAdapter implements MediaStorageAdapter {
   }
 }
 
-export function createMediaStorage(localDir: string): MediaStorageAdapter {
+/**
+ * Durable 100% Free-Tier PostgreSQL BYTEA storage adapter (stores uploaded media in `media_blobs` table).
+ */
+export class PostgresMediaStorageAdapter implements MediaStorageAdapter {
+  readonly driver = 'postgres' as const;
+  private readonly pool: Pool;
+
+  constructor(pool: Pool) {
+    this.pool = pool;
+  }
+
+  async put(buffer: Buffer, ext: string, mimeType: string): Promise<StoredObject> {
+    const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12) || '.bin';
+    const key = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt.startsWith('.') ? safeExt : '.' + safeExt}`;
+    await this.pool.query(
+      `INSERT INTO media_blobs (storage_key, mime_type, size_bytes, data)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (storage_key) DO UPDATE SET data = EXCLUDED.data, size_bytes = EXCLUDED.size_bytes`,
+      [key, mimeType || 'application/octet-stream', buffer.byteLength, buffer]
+    );
+    return {
+      storageDriver: 'postgres',
+      storageKey: key,
+      sizeBytes: buffer.byteLength,
+    };
+  }
+
+  getStream(): fs.ReadStream | null {
+    return null;
+  }
+
+  async getBuffer(storageKey: string): Promise<Buffer | null> {
+    const cleanKey = path.basename(storageKey);
+    const res = await this.pool.query<{ data: Buffer }>(
+      'SELECT data FROM media_blobs WHERE storage_key = $1',
+      [cleanKey]
+    );
+    return res.rows[0]?.data ?? null;
+  }
+
+  async delete(storageKey: string): Promise<void> {
+    const cleanKey = path.basename(storageKey);
+    await this.pool.query('DELETE FROM media_blobs WHERE storage_key = $1', [cleanKey]);
+  }
+}
+
+export function createMediaStorage(localDir: string, pgPool?: Pool | null): MediaStorageAdapter {
   if (
     process.env.MEDIA_STORAGE_DRIVER === 's3' &&
     process.env.S3_ENDPOINT &&
@@ -195,6 +242,9 @@ export function createMediaStorage(localDir: string): MediaStorageAdapter {
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
       secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
     });
+  }
+  if (pgPool && process.env.MEDIA_STORAGE_DRIVER !== 'local') {
+    return new PostgresMediaStorageAdapter(pgPool);
   }
   return new LocalStorageAdapter(localDir);
 }

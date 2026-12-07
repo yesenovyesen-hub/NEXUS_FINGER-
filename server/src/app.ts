@@ -36,6 +36,17 @@ const MAX_STICKER_BYTES = 550 * 1024; // 550 KB (WhatsApp animated sticker spec 
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']);
 const ALLOWED_VIDEO_MIME = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']);
+const ALLOWED_AUDIO_MIME = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/aac',
+]);
 const ALLOWED_DOC_MIME = new Set([
   'application/pdf',
   'text/plain',
@@ -153,6 +164,7 @@ export function createNexusApp(deps: {
           unreadCount,
           peerUserId: peer.id,
           peerUsername: peer.username ?? null,
+          peerAvatarUrl: peer.avatarUrl ?? null,
           peerOnline: hub.isUserOnline(peer.id),
           peerLastSeenAt: peer.lastSeenAt ?? null,
         };
@@ -347,6 +359,49 @@ export function createNexusApp(deps: {
     res.json({ user: sanitizeUser((updated || me) as unknown as Record<string, unknown>) });
   });
 
+  app.post('/api/auth/avatar', requireAuth, upload.single('file'), async (req: AuthenticatedRequest, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Выберите изображение для аватара.' });
+      return;
+    }
+    const baseMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_IMAGE_MIME.has(baseMime) || baseMime === 'image/svg+xml') {
+      res.status(400).json({ error: 'Поддерживаются только PNG, JPEG, WebP или GIF.' });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Размер фото профиля не должен превышать 5 МБ.' });
+      return;
+    }
+
+    const me = req.user!;
+    const myOrgs = store.getOrganizationsForUser(me.id, false);
+    const orgId = store.getOrganizationById('org_nexus')?.id || myOrgs[0]?.id || 'org_nexus';
+    const ext = path.extname(file.originalname) || '.png';
+    const stored = await storage.put(file.buffer, ext, baseMime);
+    const mediaId = `med_${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+
+    store.addMedia({
+      id: mediaId,
+      organizationId: orgId,
+      uploadedByUserId: me.id,
+      kind: 'image',
+      fileName: `avatar-${me.id}${ext}`,
+      mimeType: baseMime,
+      sizeBytes: stored.sizeBytes,
+      storageDriver: stored.storageDriver,
+      storageKey: stored.storageKey,
+      url: `/api/media/${mediaId}`,
+      createdAt: nowIso,
+    });
+
+    const updated = store.updateUser(me.id, { avatarUrl: `/api/media/${mediaId}` });
+    await store.flush();
+    res.status(201).json({ user: sanitizeUser((updated || me) as unknown as Record<string, unknown>) });
+  });
+
   app.get('/api/auth/demo-users', (_req, res) => {
     if (process.env.NODE_ENV === 'production') { res.status(404).json({ error: 'Demo login disabled' }); return; }
     res.json({
@@ -491,6 +546,7 @@ export function createNexusApp(deps: {
       name: u.name,
       username: u.username ?? null,
       avatarInitials: u.avatarInitials,
+      avatarUrl: u.avatarUrl ?? null,
       bio: u.bio ?? '',
       online: hub.isUserOnline(u.id),
       lastSeenAt: u.lastSeenAt ?? null,
@@ -692,6 +748,132 @@ export function createNexusApp(deps: {
 
     hub.broadcastToUsers(participantIds, 'conversation:updated', { conversationId: convId }, org.id);
     res.status(201).json({ conversation: serializeConversationForUser(conversation, me.id) });
+  });
+
+  // Group Chat Participant Management
+  app.get('/api/chats/:id/participants', requireAuth, (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Чат не найден или нет доступа.' });
+      return;
+    }
+    const ids = Array.isArray(conv.participantIds) ? conv.participantIds : [];
+    const participants = ids
+      .map((uid) => store.getUserById(uid))
+      .filter((u): u is NonNullable<typeof u> => Boolean(u))
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        username: u.username ?? null,
+        avatarInitials: u.avatarInitials,
+        avatarUrl: u.avatarUrl ?? null,
+        online: hub.isUserOnline(u.id),
+        isOwner: u.id === conv.ownerUserId,
+      }));
+    res.json({ participants });
+  });
+
+  app.post('/api/chats/:id/participants', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    const schema = z.object({ userIds: z.array(z.string().min(1)).min(1).max(50) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Выберите пользователей для добавления.' });
+      return;
+    }
+
+    const currentIds = new Set(conv.participantIds || []);
+    const addedNames: string[] = [];
+    const nowIso = new Date().toISOString();
+    for (const uid of parsed.data.userIds) {
+      if (currentIds.has(uid)) continue;
+      const u = store.getUserById(uid);
+      if (!u) continue;
+      currentIds.add(uid);
+      addedNames.push(u.name);
+      if (!store.getMembership(conv.organizationId, uid)) {
+        store.addMembership({
+          id: `mem_${crypto.randomUUID().slice(0, 10)}`,
+          organizationId: conv.organizationId,
+          userId: uid,
+          role: 'employee',
+          createdAt: nowIso,
+        });
+      }
+    }
+
+    if (addedNames.length === 0) {
+      res.json({ conversation: serializeConversationForUser(conv, req.user!.id), addedCount: 0 });
+      return;
+    }
+
+    const nextIds = [...currentIds];
+    const nextUnread = { ...(conv.unreadByUser || {}) };
+    for (const uid of nextIds) {
+      if (nextUnread[uid] === undefined) nextUnread[uid] = 0;
+    }
+    const updated = store.updateConversation(conv.id, {
+      participantIds: nextIds,
+      memberCount: nextIds.length,
+      unreadByUser: nextUnread,
+    });
+    const timeLabel = nowTimeLabel();
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${req.user!.name} добавил(а): ${addedNames.join(', ')}`,
+      createdAt: nowIso,
+      timeLabel,
+    });
+    await store.flush();
+
+    hub.broadcastToUsers(nextIds, 'conversation:updated', { conversationId: conv.id }, conv.organizationId);
+    res.json({ conversation: serializeConversationForUser(updated || conv, req.user!.id), addedCount: addedNames.length });
+  });
+
+  app.post('/api/chats/:id/leave', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    const prevIds = conv.participantIds || [];
+    const nextIds = prevIds.filter((uid) => uid !== req.user!.id);
+    const nextUnread = { ...(conv.unreadByUser || {}) };
+    delete nextUnread[req.user!.id];
+    const nextOwnerId = conv.ownerUserId === req.user!.id && nextIds[0] ? nextIds[0] : conv.ownerUserId;
+    const nextOwnerName = store.getUserById(nextOwnerId)?.name || conv.ownerName;
+
+    store.updateConversation(conv.id, {
+      participantIds: nextIds,
+      memberCount: nextIds.length,
+      unreadByUser: nextUnread,
+      ownerUserId: nextOwnerId,
+      ownerName: nextOwnerName,
+    });
+
+    const nowIso = new Date().toISOString();
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${req.user!.name} покинул(а) группу`,
+      createdAt: nowIso,
+      timeLabel: nowTimeLabel(),
+    });
+    await store.flush();
+
+    hub.broadcastToUsers(prevIds, 'conversation:updated', { conversationId: conv.id }, conv.organizationId);
+    res.json({ left: true });
   });
 
   // ===========================================================================
@@ -1128,6 +1310,7 @@ export function createNexusApp(deps: {
       text: z.string().max(4000).default(''),
       attachmentId: z.string().optional().nullable(),
       stickerId: z.string().optional().nullable(),
+      replyToMessageId: z.string().optional().nullable(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -1138,6 +1321,29 @@ export function createNexusApp(deps: {
     const text = parsed.data.text.trim();
     let attachment: MediaAttachment | null = null;
     let sticker: Sticker | null = null;
+    let replyTo: { id: string; senderName: string; text: string } | null = null;
+
+    if (parsed.data.replyToMessageId) {
+      const targetMsg = store.getMessageById(parsed.data.replyToMessageId);
+      if (targetMsg && targetMsg.conversationId === conv.id && targetMsg.direction !== 'sys' && !targetMsg.deletedAt) {
+        const preview = targetMsg.text
+          ? targetMsg.text.slice(0, 120)
+          : targetMsg.voice
+            ? 'Голосовое сообщение'
+            : targetMsg.stickerUrl
+              ? 'Стикер'
+              : targetMsg.attachment?.kind === 'image'
+                ? 'Фото'
+                : targetMsg.attachment?.kind === 'video'
+                  ? 'Видео'
+                  : targetMsg.attachment?.fileName || 'Вложение';
+        replyTo = {
+          id: targetMsg.id,
+          senderName: targetMsg.senderName || (targetMsg.direction === 'in' ? conv.name : 'Собеседник'),
+          text: preview,
+        };
+      }
+    }
 
     if (parsed.data.attachmentId) {
       const found = store.getMediaById(parsed.data.attachmentId);
@@ -1176,6 +1382,14 @@ export function createNexusApp(deps: {
       : await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();
+    const isVoiceAttachment = attachment?.kind === 'voice';
+    const voicePayload = isVoiceAttachment && attachment
+      ? {
+          durationSeconds: Math.max(1, Math.round(attachment.durationSeconds || 1)),
+          url: attachment.url,
+        }
+      : null;
+
     const message: Message = {
       id: `msg_${crypto.randomUUID().slice(0, 12)}`,
       conversationId: conv.id,
@@ -1184,7 +1398,9 @@ export function createNexusApp(deps: {
       senderUserId: req.user!.id,
       senderName: req.user!.name,
       text,
-      attachment,
+      replyTo,
+      attachment: isVoiceAttachment ? null : attachment,
+      voice: voicePayload,
       stickerId: sticker?.id ?? null,
       stickerUrl: sticker?.url ?? null,
       stickerAnimated: sticker?.isAnimated ?? false,
@@ -1233,15 +1449,17 @@ export function createNexusApp(deps: {
           conv.channelType === 'group' ? `${conv.name} · ${req.user!.name}` : req.user!.name;
         const pushBody = text
           ? text.slice(0, 180)
-          : sticker
-            ? `Стикер: ${sticker.name}`
-            : attachment?.kind === 'image'
-              ? 'Фото'
-              : attachment?.kind === 'video'
-                ? 'Видео'
-                : attachment?.kind === 'document'
-                  ? `Файл: ${attachment.fileName}`
-                  : 'Новое сообщение';
+          : voicePayload
+            ? `Голосовое сообщение (${voicePayload.durationSeconds}с)`
+            : sticker
+              ? `Стикер: ${sticker.name}`
+              : attachment?.kind === 'image'
+                ? 'Фото'
+                : attachment?.kind === 'video'
+                  ? 'Видео'
+                  : attachment?.kind === 'document'
+                    ? `Файл: ${attachment.fileName}`
+                    : 'Новое сообщение';
         void webPush.sendToUsers(recipientIds, {
           title: pushTitle,
           body: pushBody,
@@ -1257,6 +1475,70 @@ export function createNexusApp(deps: {
       conversation: serializeConversationForUser(targetConv, req.user!.id),
       whatsappMode: waResult.mode,
     });
+  });
+
+  // Edit own message
+  app.patch('/api/conversations/:id/messages/:messageId', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Диалог не найден или нет доступа.' });
+      return;
+    }
+    const msg = store.getMessageById(req.params.messageId);
+    if (!msg || msg.conversationId !== conv.id || msg.direction === 'sys' || msg.deletedAt) {
+      res.status(404).json({ error: 'Сообщение не найдено.' });
+      return;
+    }
+    if (msg.senderUserId !== req.user!.id) {
+      res.status(403).json({ error: 'Можно редактировать только свои сообщения.' });
+      return;
+    }
+    const schema = z.object({ text: z.string().trim().min(1, 'Текст не может быть пустым.').max(4000) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Некорректный текст.' });
+      return;
+    }
+
+    const updated = store.updateMessage(msg.id, {
+      text: parsed.data.text,
+      editedAt: new Date().toISOString(),
+    });
+    await store.flush();
+
+    broadcastConversationEvent(conv, 'message:updated', { conversationId: conv.id, messageId: msg.id });
+    res.json({ message: serializeMessageForUser(updated || msg, conv, req.user!.id) });
+  });
+
+  // Soft-delete own message (or admin)
+  app.delete('/api/conversations/:id/messages/:messageId', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Диалог не найден или нет доступа.' });
+      return;
+    }
+    const msg = store.getMessageById(req.params.messageId);
+    if (!msg || msg.conversationId !== conv.id || msg.direction === 'sys') {
+      res.status(404).json({ error: 'Сообщение не найдено.' });
+      return;
+    }
+    if (msg.senderUserId !== req.user!.id && req.user!.globalRole !== 'admin') {
+      res.status(403).json({ error: 'Можно удалять только свои сообщения.' });
+      return;
+    }
+
+    const updated = store.updateMessage(msg.id, {
+      text: '',
+      attachment: null,
+      voice: null,
+      stickerId: null,
+      stickerUrl: null,
+      deletedAt: new Date().toISOString(),
+    });
+    await store.flush();
+
+    broadcastConversationEvent(conv, 'message:updated', { conversationId: conv.id, messageId: msg.id });
+    res.json({ message: serializeMessageForUser(updated || msg, conv, req.user!.id) });
   });
 
   // Incoming message (auto-reopens completed conversation per MVP policy)
@@ -1562,21 +1844,29 @@ export function createNexusApp(deps: {
       return;
     }
 
-    const mime = file.mimetype || 'application/octet-stream';
+    const rawMime = file.mimetype || 'application/octet-stream';
+    const mime = rawMime.split(';')[0].trim().toLowerCase();
     let kind: MediaAttachment['kind'];
     if (ALLOWED_IMAGE_MIME.has(mime)) {
       kind = 'image';
+    } else if (ALLOWED_AUDIO_MIME.has(mime) || path.extname(file.originalname).match(/\.(ogg|oga|m4a|mp3|wav|aac)$/i)) {
+      kind = 'voice';
     } else if (ALLOWED_VIDEO_MIME.has(mime)) {
       kind = 'video';
     } else if (ALLOWED_DOC_MIME.has(mime) || path.extname(file.originalname).match(/\.(pdf|docx?|xlsx?|csv|txt|zip|pptx?)$/i)) {
       kind = 'document';
     } else {
-      res.status(400).json({ error: `Формат файла «${mime}» не поддерживается.` });
+      res.status(400).json({ error: `Формат файла «${rawMime}» не поддерживается.` });
       return;
     }
 
     let durationSeconds: number | null = null;
-    if (kind === 'video') {
+    if (kind === 'voice') {
+      const clientDuration = req.body?.durationSeconds ? Number(req.body.durationSeconds) : null;
+      durationSeconds = clientDuration && Number.isFinite(clientDuration) && clientDuration > 0
+        ? Math.min(300, Number(clientDuration.toFixed(1)))
+        : 1;
+    } else if (kind === 'video') {
       const parsedFromBinary = parseVideoDurationSeconds(file.buffer, mime);
       const clientDuration = req.body?.durationSeconds ? Number(req.body.durationSeconds) : null;
       durationSeconds = parsedFromBinary ?? (clientDuration && Number.isFinite(clientDuration) ? Number(clientDuration.toFixed(2)) : null);
@@ -1600,7 +1890,9 @@ export function createNexusApp(deps: {
       }
     }
 
-    const ext = path.extname(file.originalname) || (kind === 'video' ? '.mp4' : kind === 'image' ? '.png' : '.bin');
+    const ext =
+      path.extname(file.originalname) ||
+      (kind === 'voice' ? '.webm' : kind === 'video' ? '.mp4' : kind === 'image' ? '.png' : '.bin');
     const stored = await storage.put(file.buffer, ext, mime);
     const mediaId = `med_${crypto.randomUUID().slice(0, 12)}`;
     const thumbnailUrl =
@@ -1651,6 +1943,7 @@ export function createNexusApp(deps: {
     }
     res.setHeader('Content-Type', media.mimeType);
     res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
 
     const range = req.headers.range;
     if (range) {

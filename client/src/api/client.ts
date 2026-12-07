@@ -1,5 +1,6 @@
 import type {
   Broadcast,
+  ChatParticipant,
   Conversation,
   CustomLabel,
   EmojiPreferences,
@@ -111,6 +112,29 @@ export const api = {
     apiRequest<{ user: User }>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+
+  uploadAvatar: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiRequest<{ user: User }>('/api/auth/avatar', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+
+  getChatParticipants: (conversationId: string) =>
+    apiRequest<{ participants: ChatParticipant[] }>(`/api/chats/${conversationId}/participants`),
+
+  addChatParticipants: (conversationId: string, userIds: string[]) =>
+    apiRequest<{ conversation: Conversation; addedCount: number }>(`/api/chats/${conversationId}/participants`, {
+      method: 'POST',
+      body: JSON.stringify({ userIds }),
+    }),
+
+  leaveGroupChat: (conversationId: string) =>
+    apiRequest<{ left: boolean }>(`/api/chats/${conversationId}/leave`, {
+      method: 'POST',
     }),
 
   register: (body: { name: string; username: string; email: string; password: string }) =>
@@ -240,10 +264,24 @@ export const api = {
       transferAudit: TransferAuditRecord[];
     }>(`/api/conversations/${convId}/messages?markRead=${markRead ? '1' : '0'}`),
 
-  sendMessage: (convId: string, payload: { text?: string; attachmentId?: string | null; stickerId?: string | null }) =>
+  sendMessage: (
+    convId: string,
+    payload: { text?: string; attachmentId?: string | null; stickerId?: string | null; replyToMessageId?: string | null }
+  ) =>
     apiRequest<{ message: Message; conversation: Conversation }>(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  editMessage: (convId: string, messageId: string, text: string) =>
+    apiRequest<{ message: Message }>(`/api/conversations/${convId}/messages/${messageId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ text }),
+    }),
+
+  deleteMessage: (convId: string, messageId: string) =>
+    apiRequest<{ message: Message }>(`/api/conversations/${convId}/messages/${messageId}`, {
+      method: 'DELETE',
     }),
 
   recordIncoming: (convId: string, text: string) =>
@@ -420,6 +458,19 @@ export const api = {
     }),
 };
 
+let activeRealtimeSocket: WebSocket | null = null;
+
+export function sendRealtimeTyping(conversationId: string) {
+  if (!conversationId) return;
+  if (activeRealtimeSocket && activeRealtimeSocket.readyState === WebSocket.OPEN) {
+    try {
+      activeRealtimeSocket.send(JSON.stringify({ type: 'typing', conversationId }));
+    } catch {
+      // ignore transient socket errors
+    }
+  }
+}
+
 export function connectRealtime(
   token: string,
   onEvent: (event: { type: string; organizationId?: string; payload: unknown }) => void
@@ -456,6 +507,7 @@ export function connectRealtime(
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     try {
       ws = new WebSocket(`${baseWs}?token=${encodeURIComponent(token)}`);
+      activeRealtimeSocket = ws;
       ws.onopen = () => {
         retryAttempt = 0;
       };
@@ -468,6 +520,7 @@ export function connectRealtime(
         }
       };
       ws.onclose = () => {
+        if (activeRealtimeSocket === ws) activeRealtimeSocket = null;
         ws = null;
         scheduleReconnect();
       };
@@ -501,6 +554,7 @@ export function connectRealtime(
     window.removeEventListener('online', handleResume);
     document.removeEventListener('visibilitychange', handleResume);
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    if (activeRealtimeSocket === ws) activeRealtimeSocket = null;
     ws?.close();
   };
 }

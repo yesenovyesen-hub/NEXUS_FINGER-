@@ -6,7 +6,9 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Camera,
   Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Copy,
@@ -21,24 +23,29 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   PanelRight,
+  Pencil,
   Pin,
   PinOff,
-  Play,
-  Pause,
   Plus,
+  Reply,
   RotateCcw,
   Search,
   Send,
   Smile,
+  Trash2,
   UserCheck,
   Users,
   X,
   Zap,
 } from 'lucide-react';
-import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, setStoredToken } from './api/client';
+import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, sendRealtimeTyping, setStoredToken } from './api/client';
 import { PublicDemoNotice } from './components/PublicDemoNotice';
 import { AuthScreen } from './components/AuthScreen';
+import { GroupManageModal } from './components/GroupManageModal';
+import { UserAvatar } from './components/UserAvatar';
 import { UserDirectoryModal } from './components/UserDirectoryModal';
+import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
+import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
 import { EmojiLibrary } from './components/EmojiLibrary';
@@ -204,6 +211,10 @@ export function App() {
 
   // Composer State
   const [draft, setDraft] = useState('');
+  const [replyToMsg, setReplyToMsg] = useState<Message | null>(null);
+  const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [typingByConv, setTypingByConv] = useState<Record<string, { userName: string; until: number }>>({});
+  const lastTypingSentRef = useRef<number>(0);
   const [pendingAttachments, setPendingAttachments] = useState<MediaAttachment[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -234,6 +245,7 @@ export function App() {
     | { type: 'org_archive'; org: Organization }
     | { type: 'new_direct_chat' }
     | { type: 'new_user_group' }
+    | { type: 'group_manage' }
     | { type: 'new_contact' }
     | { type: 'new_group' }
     | { type: 'rename_contact' }
@@ -589,6 +601,8 @@ export function App() {
     setInspectorOpen(false);
     if (!activeConvId) return;
     setPendingAttachments([]);
+    setReplyToMsg(null);
+    setEditingMsg(null);
     setIsDragOverChat(false);
     dragDepthRef.current = 0;
     setOpenPop(null);
@@ -630,6 +644,24 @@ export function App() {
                 : c
             )
           );
+        }
+        return;
+      }
+      if (ev.type === 'typing') {
+        const p = ev.payload as { conversationId?: string; userId?: string; userName?: string };
+        if (p?.conversationId && p.userId !== user.id) {
+          const cid = p.conversationId;
+          const until = Date.now() + 3600;
+          setTypingByConv((prev) => ({ ...prev, [cid]: { userName: p.userName || 'Собеседник', until } }));
+          window.setTimeout(() => {
+            setTypingByConv((prev) => {
+              const cur = prev[cid];
+              if (!cur || cur.until > Date.now()) return prev;
+              const next = { ...prev };
+              delete next[cid];
+              return next;
+            });
+          }, 3700);
         }
         return;
       }
@@ -1008,6 +1040,47 @@ export function App() {
     }
   };
 
+  const jumpToMessage = useCallback((messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => setHighlightedMsgId((cur) => (cur === messageId ? null : cur)), 2000);
+  }, []);
+
+  const handleSendVoiceMessage = async (file: File, durationSeconds: number) => {
+    if (!activeConv || activeConv.status === 'done' || !activeOrgId) return;
+    setUploadingMedia(true);
+    try {
+      const uploaded = await api.uploadMedia(activeOrgId, file, { durationSeconds });
+      const res = await api.sendMessage(activeConv.id, {
+        text: '',
+        attachmentId: uploaded.attachment.id,
+        replyToMessageId: replyToMsg?.id ?? null,
+      });
+      setMessages((prev) => [...prev, res.message]);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setReplyToMsg(null);
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: Message) => {
+    if (!activeConv) return;
+    try {
+      const res = await api.deleteMessage(activeConv.id, msg.id);
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? res.message : m)));
+      if (editingMsg?.id === msg.id) {
+        setEditingMsg(null);
+        setDraft('');
+      }
+      pushToast('Сообщение удалено.', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Не удалось удалить сообщение.', 'error');
+    }
+  };
+
   const handleSendMessage = async () => {
     if (!activeConv || activeConv.status === 'done' || sendingMsg) return;
     const text = draft.trim();
@@ -1015,8 +1088,17 @@ export function App() {
 
     setSendingMsg(true);
     try {
-      if (pendingAttachments.length === 0) {
-        const res = await api.sendMessage(activeConv.id, { text, attachmentId: null });
+      if (editingMsg) {
+        if (!text) return;
+        const res = await api.editMessage(activeConv.id, editingMsg.id, text);
+        setMessages((prev) => prev.map((m) => (m.id === editingMsg.id ? res.message : m)));
+        setEditingMsg(null);
+      } else if (pendingAttachments.length === 0) {
+        const res = await api.sendMessage(activeConv.id, {
+          text,
+          attachmentId: null,
+          replyToMessageId: replyToMsg?.id ?? null,
+        });
         setMessages((prev) => [...prev, res.message]);
         setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
       } else {
@@ -1024,12 +1106,14 @@ export function App() {
           const res = await api.sendMessage(activeConv.id, {
             text: i === 0 ? text : '',
             attachmentId: pendingAttachments[i].id,
+            replyToMessageId: i === 0 ? replyToMsg?.id ?? null : null,
           });
           setMessages((prev) => [...prev, res.message]);
           setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
         }
       }
       setDraft('');
+      setReplyToMsg(null);
       setPendingAttachments([]);
       setOpenPop(null);
       if (textareaRef.current) {
@@ -1525,10 +1609,12 @@ export function App() {
                         setMobileOpen(true);
                       }}
                     >
-                      <div className={`nx-avatar ${c.isGroup ? 'group' : ''}`} style={{ position: 'relative' }}>
-                        {getInitials(c.name)}
-                        {c.peerOnline && <span className="nx-online-dot" title="В сети" />}
-                      </div>
+                      <UserAvatar
+                        initials={getInitials(c.name)}
+                        avatarUrl={c.peerAvatarUrl}
+                        isGroup={c.isGroup}
+                        online={Boolean(c.peerOnline)}
+                      />
                       <div className="nx-conv-body">
                         <div className="nx-conv-row1">
                           <span className="nx-conv-name">{c.name}</span>
@@ -1573,10 +1659,7 @@ export function App() {
                           className="nx-user-result"
                           onClick={() => void handleOpenDirectFromSearch(person)}
                         >
-                          <div className="nx-avatar" style={{ position: 'relative' }}>
-                            {person.avatarInitials}
-                            {person.online && <span className="nx-online-dot" title="В сети" />}
-                          </div>
+                          <UserAvatar initials={person.avatarInitials} avatarUrl={person.avatarUrl} online={person.online} />
                           <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
                             <div style={{ fontWeight: 600, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {person.name}
@@ -1728,10 +1811,12 @@ export function App() {
                 <ArrowLeft size={18} />
               </button>
 
-              <div className={`nx-avatar ${activeConv.isGroup ? 'group' : ''}`} style={{ position: 'relative' }}>
-                {getInitials(activeConv.name)}
-                {activeConv.peerOnline && <span className="nx-online-dot" title="В сети" />}
-              </div>
+              <UserAvatar
+                initials={getInitials(activeConv.name)}
+                avatarUrl={activeConv.peerAvatarUrl}
+                isGroup={activeConv.isGroup}
+                online={Boolean(activeConv.peerOnline)}
+              />
 
               <div className="nx-chat-who">
                 <div className="nx-chat-title-row">
@@ -1739,24 +1824,43 @@ export function App() {
                   {activeConv.status === 'done' && <span className="nx-chip green">Завершён</span>}
                 </div>
                 <div className="nx-chat-sub">
-                  {activeConv.channelType === 'direct'
-                    ? [activeConv.peerOnline ? 'в сети' : 'не в сети', activeConv.peerUsername ? `@${activeConv.peerUsername}` : '']
-                        .filter(Boolean)
-                        .join(' · ')
-                    : activeConv.channelType === 'group'
-                      ? `Групповой чат · Участников: ${activeConv.memberCount}`
-                      : [
-                          activeConv.kind,
-                          activeConv.phone,
-                          activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
-                          `Ответственный: ${activeConv.ownerName}`,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                  {typingByConv[activeConv.id] && typingByConv[activeConv.id].until > nowTick ? (
+                    <span className="nx-typing-label">
+                      {activeConv.channelType === 'group'
+                        ? `${typingByConv[activeConv.id].userName} печатает...`
+                        : 'печатает...'}
+                    </span>
+                  ) : activeConv.channelType === 'direct' ? (
+                    [activeConv.peerOnline ? 'в сети' : 'не в сети', activeConv.peerUsername ? `@${activeConv.peerUsername}` : '']
+                      .filter(Boolean)
+                      .join(' · ')
+                  ) : activeConv.channelType === 'group' ? (
+                    `Групповой чат · Участников: ${activeConv.memberCount}`
+                  ) : (
+                    [
+                      activeConv.kind,
+                      activeConv.phone,
+                      activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
+                      `Ответственный: ${activeConv.ownerName}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  )}
                 </div>
               </div>
 
               <div className="nx-head-actions">
+                {activeConv.channelType === 'group' && (
+                  <button
+                    type="button"
+                    className="nx-btn nx-btn-icon"
+                    aria-label="Участники группы"
+                    title="Участники группы"
+                    onClick={() => setModal({ type: 'group_manage' })}
+                  >
+                    <Users size={16} />
+                  </button>
+                )}
                 <button type="button" className={`nx-btn nx-btn-icon ${inspectorVisible ? 'active' : ''}`}
                   aria-label="Панель контакта" aria-controls="nx-contact-inspector" aria-expanded={inspectorVisible}
                   title="Панель контакта" onClick={() => setInspectorOpen(!inspectorVisible)}><PanelRight size={16} /></button>
@@ -2037,8 +2141,9 @@ export function App() {
                   );
                 }
 
-                const vState = voiceState[m.id] || { playing: false, pos: 0 };
-                const isStickerOnly = Boolean(m.stickerUrl && !m.text && !m.attachment);
+                const isStickerOnly = Boolean(m.stickerUrl && !m.text && !m.attachment && !m.deletedAt);
+                const isDeleted = Boolean(m.deletedAt);
+                const isPeerChat = activeConv.channelType === 'direct' || activeConv.channelType === 'group';
 
                 return (
                   <div
@@ -2049,167 +2154,199 @@ export function App() {
                     <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
                       onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
                       onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
-                      onDoubleClick={(event) => { if (canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
+                      onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
                       {activeConv.channelType === 'group' && m.direction === 'in' && m.senderName && (
                         <div className="nx-msg-sender-name">{m.senderName}</div>
                       )}
 
-                      {m.forwarded && (
-                        <div className="nx-msg-fwd">
-                          <Forward size={11} />
-                          <span>Переслано</span>
-                        </div>
-                      )}
+                      {isDeleted ? (
+                        <div className="nx-msg-deleted">Сообщение удалено</div>
+                      ) : (
+                        <>
+                          {m.replyTo && (
+                            <button
+                              type="button"
+                              className="nx-reply-quote"
+                              data-no-double-reaction
+                              onClick={() => jumpToMessage(m.replyTo!.id)}
+                            >
+                              <span className="nx-reply-quote-author">{m.replyTo.senderName}</span>
+                              <span className="nx-reply-quote-text">{m.replyTo.text}</span>
+                            </button>
+                          )}
 
-                      {m.stickerUrl &&
-                        (m.stickerMimeType?.startsWith('video/') || m.stickerUrl.startsWith('data:video/') || m.stickerUrl.endsWith('.webm') || stickers.find((s) => s.id === m.stickerId)?.mimeType.startsWith('video/') ? (
-                          <video
-                            src={resolveAssetUrl(m.stickerUrl)}
-                            className="nx-sticker-img"
-                            autoPlay
-                            loop
-                            muted
-                            playsInline
-                          />
-                        ) : (
-                          <img src={resolveAssetUrl(m.stickerUrl)} alt="Стикер" className="nx-sticker-img" />
-                        ))}
-
-                      {m.attachment?.kind === 'image' && (
-                        <img
-                          src={resolveAssetUrl(m.attachment.url)}
-                          alt={m.attachment.fileName}
-                          className="nx-media-img"
-                        />
-                      )}
-
-                      {m.attachment?.kind === 'video' && (
-                        <VideoMessagePlayer
-                          src={m.attachment.url}
-                          fileName={m.attachment.fileName}
-                          initialDuration={m.attachment.durationSeconds}
-                        />
-                      )}
-
-                      {m.attachment?.kind === 'document' && (
-                        <div className="nx-doc-card" data-no-double-reaction>
-                          <FileText size={18} style={{ flex: 'none' }} />
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {m.attachment.fileName}
+                          {m.forwarded && (
+                            <div className="nx-msg-fwd">
+                              <Forward size={11} />
+                              <span>Переслано</span>
                             </div>
-                            <div className="mono" style={{ fontSize: 11, opacity: 0.72 }}>
-                              {Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} КБ
-                            </div>
-                          </div>
-                          <a
-                            href={resolveDownloadUrl(m.attachment.url)}
-                            download={m.attachment.fileName}
-                            className="nx-btn nx-btn-sm"
-                            style={{ textDecoration: 'none', color: 'var(--ink)' }}
-                          >
-                            <Download size={13} />
-                          </a>
-                        </div>
-                      )}
+                          )}
 
-                      {m.voice && (
-                        <div data-no-double-reaction style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 210 }}>
-                          <button
-                            type="button"
-                            className="nx-btn nx-btn-primary nx-btn-icon"
-                            style={{ borderRadius: '50%', width: 32, height: 32 }}
-                            onClick={() =>
-                              setVoiceState((prev) => ({
-                                ...prev,
-                                [m.id]: { playing: !vState.playing, pos: vState.pos },
-                              }))
-                            }
-                            aria-label={vState.playing ? 'Пауза' : 'Воспроизвести голосовое'}
-                          >
-                            {vState.playing ? <Pause size={14} /> : <Play size={14} />}
-                          </button>
-                          <div
-                            style={{
-                              flex: 1,
-                              height: 4,
-                              borderRadius: 4,
-                              background: 'var(--border-strong)',
-                              overflow: 'hidden',
-                            }}
-                          >
-                            <div
-                              style={{
-                                height: '100%',
-                                width: `${(vState.pos / Math.max(1, m.voice.durationSeconds)) * 100}%`,
-                                background: 'var(--ink)',
-                              }}
+                          {m.stickerUrl &&
+                            (m.stickerMimeType?.startsWith('video/') || m.stickerUrl.startsWith('data:video/') || m.stickerUrl.endsWith('.webm') || stickers.find((s) => s.id === m.stickerId)?.mimeType.startsWith('video/') ? (
+                              <video
+                                src={resolveAssetUrl(m.stickerUrl)}
+                                className="nx-sticker-img"
+                                autoPlay
+                                loop
+                                muted
+                                playsInline
+                              />
+                            ) : (
+                              <img src={resolveAssetUrl(m.stickerUrl)} alt="Стикер" className="nx-sticker-img" />
+                            ))}
+
+                          {m.attachment?.kind === 'image' && (
+                            <img
+                              src={resolveAssetUrl(m.attachment.url)}
+                              alt={m.attachment.fileName}
+                              className="nx-media-img"
                             />
-                          </div>
-                          <span className="mono" style={{ fontSize: 11 }}>
-                            {formatDurationShort(vState.playing ? vState.pos : m.voice.durationSeconds)}
-                          </span>
-                        </div>
-                      )}
+                          )}
 
-                      {m.text && <div className="nx-msg-text">{m.text}</div>}
+                          {m.attachment?.kind === 'video' && (
+                            <VideoMessagePlayer
+                              src={m.attachment.url}
+                              fileName={m.attachment.fileName}
+                              initialDuration={m.attachment.durationSeconds}
+                            />
+                          )}
+
+                          {m.attachment?.kind === 'document' && (
+                            <div className="nx-doc-card" data-no-double-reaction>
+                              <FileText size={18} style={{ flex: 'none' }} />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {m.attachment.fileName}
+                                </div>
+                                <div className="mono" style={{ fontSize: 11, opacity: 0.72 }}>
+                                  {Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} КБ
+                                </div>
+                              </div>
+                              <a
+                                href={resolveDownloadUrl(m.attachment.url)}
+                                download={m.attachment.fileName}
+                                className="nx-btn nx-btn-sm"
+                                style={{ textDecoration: 'none', color: 'var(--ink)' }}
+                              >
+                                <Download size={13} />
+                              </a>
+                            </div>
+                          )}
+
+                          {m.voice && (
+                            <VoiceMessagePlayer url={m.voice.url} durationSeconds={m.voice.durationSeconds} />
+                          )}
+
+                          {m.text && <div className="nx-msg-text">{m.text}</div>}
+                        </>
+                      )}
 
                       <div className="nx-msg-footer">
                         {m.pinned && <Pin size={10} />}
+                        {m.editedAt && !isDeleted && <span>изм.</span>}
                         {m.direction === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
                         <span>{m.timeLabel}</span>
+                        {m.direction === 'out' && isPeerChat && !isDeleted && (
+                          m.deliveryStatus === 'read' ? (
+                            <CheckCheck size={13} className="nx-read-check read" aria-label="Прочитано" />
+                          ) : (
+                            <Check size={13} className="nx-read-check" aria-label="Отправлено" />
+                          )
+                        )}
                       </div>
                     </div>
 
-                    <ReactionChips reactions={m.reactions || []} currentId={user.id} names={reactorNames}
-                      onSelect={(emoji) => void reactToMessage(m, emoji)} />
-                    <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
-                      <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
-                        open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}
-                        onSelect={(emoji) => void reactToMessage(m, emoji)} onMore={() => setFullReactionId(m.id)} />
-                      {!!m.reactions?.length && <button type="button" className="nx-msg-act-btn" aria-label="Кто отреагировал"
-                        title="Кто отреагировал" onClick={() => setReactionDetailsId(m.id)}><Users size={13} /></button>}
-                      {m.text && (
-                        <button
-                          type="button"
-                          className="nx-msg-act-btn"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(m.text).catch(() => {});
-                            pushToast('Текст скопирован.', 'info');
-                          }}
-                        >
-                          <Copy size={11} />
-                          <span>Копировать</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="nx-msg-act-btn"
-                        onClick={() => void handlePinMessage(m.pinned ? null : m.id)}
-                      >
-                        <Pin size={11} />
-                        <span>{m.pinned ? 'Открепить' : 'Закрепить'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="nx-msg-act-btn"
-                        onClick={() => setModal({ type: 'forward', message: m })}
-                      >
-                        <Forward size={11} />
-                        <span>Переслать</span>
-                      </button>
-                      {m.attachment && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
-                        <a
-                          href={resolveDownloadUrl(m.attachment.url)}
-                          download={m.attachment.fileName}
-                          className="nx-msg-act-btn"
-                          style={{ textDecoration: 'none' }}
-                        >
-                          <Download size={11} />
-                          <span>Скачать</span>
-                        </a>
-                      )}
-                    </div>
+                    {!isDeleted && (
+                      <>
+                        <ReactionChips reactions={m.reactions || []} currentId={user.id} names={reactorNames}
+                          onSelect={(emoji) => void reactToMessage(m, emoji)} />
+                        <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
+                          <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
+                            open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}
+                            onSelect={(emoji) => void reactToMessage(m, emoji)} onMore={() => setFullReactionId(m.id)} />
+                          {!!m.reactions?.length && <button type="button" className="nx-msg-act-btn" aria-label="Кто отреагировал"
+                            title="Кто отреагировал" onClick={() => setReactionDetailsId(m.id)}><Users size={13} /></button>}
+                          <button
+                            type="button"
+                            className="nx-msg-act-btn"
+                            onClick={() => {
+                              setEditingMsg(null);
+                              setReplyToMsg(m);
+                              textareaRef.current?.focus();
+                            }}
+                          >
+                            <Reply size={11} />
+                            <span>Ответить</span>
+                          </button>
+                          {m.senderUserId === user.id && m.text && (
+                            <button
+                              type="button"
+                              className="nx-msg-act-btn"
+                              onClick={() => {
+                                setReplyToMsg(null);
+                                setEditingMsg(m);
+                                setDraft(m.text);
+                                textareaRef.current?.focus();
+                              }}
+                            >
+                              <Pencil size={11} />
+                              <span>Изменить</span>
+                            </button>
+                          )}
+                          {m.text && (
+                            <button
+                              type="button"
+                              className="nx-msg-act-btn"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(m.text).catch(() => {});
+                                pushToast('Текст скопирован.', 'info');
+                              }}
+                            >
+                              <Copy size={11} />
+                              <span>Копировать</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="nx-msg-act-btn"
+                            onClick={() => void handlePinMessage(m.pinned ? null : m.id)}
+                          >
+                            <Pin size={11} />
+                            <span>{m.pinned ? 'Открепить' : 'Закрепить'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="nx-msg-act-btn"
+                            onClick={() => setModal({ type: 'forward', message: m })}
+                          >
+                            <Forward size={11} />
+                            <span>Переслать</span>
+                          </button>
+                          {(m.senderUserId === user.id || user.globalRole === 'admin') && (
+                            <button
+                              type="button"
+                              className="nx-msg-act-btn"
+                              onClick={() => void handleDeleteMessage(m)}
+                            >
+                              <Trash2 size={11} />
+                              <span>Удалить</span>
+                            </button>
+                          )}
+                          {m.attachment && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
+                            <a
+                              href={resolveDownloadUrl(m.attachment.url)}
+                              download={m.attachment.fileName}
+                              className="nx-msg-act-btn"
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Download size={11} />
+                              <span>Скачать</span>
+                            </a>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -2379,6 +2516,36 @@ export function App() {
                     </div>
                   )}
 
+                  {/* Reply or Edit Context Strip */}
+                  {(replyToMsg || editingMsg) && (
+                    <div className="nx-reply-bar">
+                      {editingMsg ? <Pencil size={14} style={{ color: 'var(--signal-amber)', flex: 'none' }} /> : <Reply size={14} style={{ color: 'var(--signal-amber)', flex: 'none' }} />}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+                          {editingMsg ? 'Редактирование сообщения' : `Ответ для ${replyToMsg?.senderName || activeConv.name}`}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--ink-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {editingMsg
+                            ? editingMsg.text
+                            : replyToMsg?.text || (replyToMsg?.voice ? 'Голосовое сообщение' : replyToMsg?.stickerUrl ? 'Стикер' : replyToMsg?.attachment?.fileName || 'Вложение')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="nx-btn nx-btn-ghost nx-btn-icon"
+                        style={{ width: 26, height: 26 }}
+                        aria-label="Отменить"
+                        onClick={() => {
+                          if (editingMsg) setDraft('');
+                          setEditingMsg(null);
+                          setReplyToMsg(null);
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  )}
+
                   {/* Active Message Composer */}
                   <div className="nx-composer" data-testid="active-message-composer">
                     <button
@@ -2425,6 +2592,13 @@ export function App() {
                         setDraft(e.target.value);
                         e.target.style.height = 'auto';
                         e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+                        if (activeConv && e.target.value.trim()) {
+                          const now = Date.now();
+                          if (now - lastTypingSentRef.current > 2200) {
+                            lastTypingSentRef.current = now;
+                            sendRealtimeTyping(activeConv.id);
+                          }
+                        }
                       }}
                       onPaste={handlePaste}
                       onKeyDown={(e) => {
@@ -2435,6 +2609,14 @@ export function App() {
                       }}
                     />
 
+                    {!editingMsg && (
+                      <VoiceRecorderButton
+                        disabled={sendingMsg || uploadingMedia}
+                        onRecorded={handleSendVoiceMessage}
+                        onError={(msg) => pushToast(msg, 'amber')}
+                      />
+                    )}
+
                     <button
                       type="button"
                       className="nx-btn nx-btn-primary"
@@ -2442,7 +2624,7 @@ export function App() {
                       onClick={() => void handleSendMessage()}
                     >
                       <Send size={14} />
-                      <span>Отправить</span>
+                      <span>{editingMsg ? 'Сохранить' : 'Отправить'}</span>
                     </button>
                   </div>
                 </>
@@ -2858,6 +3040,24 @@ export function App() {
         />
       )}
 
+      {modal?.type === 'group_manage' && activeConv && activeConv.channelType === 'group' && (
+        <GroupManageModal
+          conversation={activeConv}
+          onClose={() => setModal(null)}
+          onUpdated={(updatedConv) => {
+            setConversations((prev) => prev.map((c) => (c.id === updatedConv.id ? { ...c, ...updatedConv } : c)));
+            if (activeOrgId) void loadOrgWorkspace(activeOrgId);
+            void loadConversationMessages(updatedConv.id, false);
+          }}
+          onLeft={() => {
+            setConversations((prev) => prev.filter((c) => c.id !== activeConv.id));
+            setActiveConvId(null);
+            setMobileOpen(false);
+            pushToast('Вы вышли из группы.', 'info');
+          }}
+        />
+      )}
+
       {(modal?.type === 'new_direct_chat' || modal?.type === 'new_user_group') && (
         <UserDirectoryModal
           mode={modal.type === 'new_direct_chat' ? 'direct' : 'group'}
@@ -2917,9 +3117,29 @@ export function App() {
             ) : (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0' }}>
-                  <div className="nx-avatar" style={{ width: 44, height: 44, fontSize: 15 }}>
-                    {user.avatarInitials}
-                  </div>
+                  <label style={{ position: 'relative', cursor: 'pointer' }} title="Сменить фото профиля">
+                    <UserAvatar initials={user.avatarInitials} avatarUrl={user.avatarUrl} size={48} fontSize={15} />
+                    <span className="nx-avatar-edit-badge">
+                      <Camera size={11} />
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          const res = await api.uploadAvatar(file);
+                          setUser(res.user);
+                          pushToast('Фото профиля обновлено.', 'success');
+                        } catch (err) {
+                          pushToast(err instanceof Error ? err.message : 'Не удалось загрузить фото.', 'error');
+                        }
+                      }}
+                    />
+                  </label>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontWeight: 700, fontSize: 15 }}>{user.name}</div>
                     <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>

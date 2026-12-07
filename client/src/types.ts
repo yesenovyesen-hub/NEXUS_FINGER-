@@ -10,6 +10,7 @@ export interface User {
   username?: string | null;
   name: string;
   bio?: string;
+  avatarUrl?: string | null;
   globalRole: Role;
   avatarInitials: string;
   organizationIds?: string[];
@@ -22,9 +23,20 @@ export interface PublicUserProfile {
   name: string;
   username: string | null;
   avatarInitials: string;
+  avatarUrl?: string | null;
   bio: string;
   online: boolean;
   lastSeenAt: string | null;
+}
+
+export interface ChatParticipant {
+  id: string;
+  name: string;
+  username: string | null;
+  avatarInitials: string;
+  avatarUrl?: string | null;
+  online: boolean;
+  isOwner: boolean;
 }
 
 export interface OrgMember {
@@ -63,6 +75,12 @@ export interface MediaAttachment {
   createdAt: string;
 }
 
+export interface MessageReplyPreview {
+  id: string;
+  senderName: string;
+  text: string;
+}
+
 export interface Message {
   reactions?: MessageReaction[];
   id: string;
@@ -73,6 +91,9 @@ export interface Message {
   senderUserId?: string | null;
   senderName?: string | null;
   text: string;
+  replyTo?: MessageReplyPreview | null;
+  editedAt?: string | null;
+  deletedAt?: string | null;
   attachment?: MediaAttachment | null;
   stickerId?: string | null;
   stickerUrl?: string | null;
@@ -129,6 +150,7 @@ export interface Conversation {
   participantIds?: string[];
   peerUserId?: string;
   peerUsername?: string | null;
+  peerAvatarUrl?: string | null;
   peerOnline?: boolean;
   peerLastSeenAt?: string | null;
   isGroup: boolean;

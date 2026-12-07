@@ -77,11 +77,17 @@ export interface MediaAttachment {
   durationSeconds?: number | null;
   width?: number | null;
   height?: number | null;
-  storageDriver: 'local' | 's3';
+  storageDriver: 'local' | 's3' | 'postgres';
   storageKey: string;
   url: string;
   thumbnailUrl?: string | null;
   createdAt: string;
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  senderName: string;
+  text: string;
 }
 
 export interface Message {
@@ -93,6 +99,9 @@ export interface Message {
   senderUserId?: string | null;
   senderName?: string | null;
   text: string;
+  replyTo?: MessageReplyPreview | null;
+  editedAt?: string | null;
+  deletedAt?: string | null;
   attachment?: MediaAttachment | null;
   stickerId?: string | null;
   stickerUrl?: string | null;

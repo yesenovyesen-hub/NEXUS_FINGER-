@@ -77,6 +77,10 @@ export class NexusStore extends CoreStore {
     return new NexusStore(options.filePath);
   }
 
+  getPgPool() {
+    return this.pgPersistence?.getPool() ?? null;
+  }
+
   async flush(): Promise<void> {
     if (this.pgPersistence) {
       await this.pgPersistence.flush();

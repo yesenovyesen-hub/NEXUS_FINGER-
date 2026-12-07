@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { MessageSquarePlus, Search, Users, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { Conversation, PublicUserProfile } from '../types';
+import { UserAvatar } from './UserAvatar';
 
 interface UserDirectoryModalProps {
   mode: 'direct' | 'group';
@@ -152,10 +153,7 @@ export const UserDirectoryModal: React.FC<UserDirectoryModalProps> = ({
                     else toggleMember(u.id);
                   }}
                 >
-                  <div className="nx-avatar" style={{ position: 'relative' }}>
-                    {u.avatarInitials}
-                    {u.online && <span className="nx-online-dot" title="В сети" />}
-                  </div>
+                  <UserAvatar initials={u.avatarInitials} avatarUrl={u.avatarUrl} online={u.online} />
                   <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
                     <div style={{ fontWeight: 600, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {u.name}

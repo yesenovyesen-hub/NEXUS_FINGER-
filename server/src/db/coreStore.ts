@@ -232,6 +232,14 @@ export class CoreStore {
     this.persist();
   }
 
+  updateMessage(id: string, patch: Partial<Message>): Message | undefined {
+    const msg = this.getMessageById(id);
+    if (!msg) return undefined;
+    Object.assign(msg, patch);
+    this.persist();
+    return msg;
+  }
+
   removeTransferNotificationsForConversation(conversationId: string) {
     this.state.messages = this.state.messages.filter(
       (m) => !(m.conversationId === conversationId && m.direction === 'sys' && m.systemType === 'transfer')

@@ -19,6 +19,8 @@ export class PostgresPersistence {
   private readonly pool: Pool;
   private writeChain: Promise<void> = Promise.resolve();
   private lastError: Error | null = null;
+  private syncedMessageDigest = new Map<string, string>();
+  private syncedMediaIds = new Set<string>();
 
   constructor(databaseUrl: string) {
     const needsSsl =
@@ -34,6 +36,10 @@ export class PostgresPersistence {
       connectionTimeoutMillis: 15_000,
       ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
     });
+  }
+
+  getPool(): Pool {
+    return this.pool;
   }
 
   async init(): Promise<void> {
@@ -139,13 +145,15 @@ export class PostgresPersistence {
       // 2. Mirror core relational entities so Neon SQL tables stay normalized & queryable
       for (const u of state.users) {
         await client.query(
-          `INSERT INTO users (id, email, username, name, bio, password_hash, global_role, avatar_initials, last_seen_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `INSERT INTO users (id, email, username, name, bio, google_sub, avatar_url, password_hash, global_role, avatar_initials, last_seen_at, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET
              email = EXCLUDED.email,
              username = EXCLUDED.username,
              name = EXCLUDED.name,
              bio = EXCLUDED.bio,
+             google_sub = EXCLUDED.google_sub,
+             avatar_url = EXCLUDED.avatar_url,
              password_hash = EXCLUDED.password_hash,
              global_role = EXCLUDED.global_role,
              avatar_initials = EXCLUDED.avatar_initials,
@@ -156,6 +164,8 @@ export class PostgresPersistence {
             u.username ?? null,
             u.name,
             u.bio ?? '',
+            u.googleSub ?? null,
+            u.avatarUrl ?? null,
             u.passwordHash,
             u.globalRole,
             u.avatarInitials,
@@ -279,6 +289,7 @@ export class PostgresPersistence {
       for (const med of state.media) {
         if (!orgIdSet.has(med.organizationId) || !userIdSet.has(med.uploadedByUserId)) continue;
         mediaIdSet.add(med.id);
+        if (this.syncedMediaIds.has(med.id)) continue;
         await client.query(
           `INSERT INTO media_attachments (
              id, organization_id, uploaded_by_user_id, kind, file_name, mime_type,
@@ -302,23 +313,29 @@ export class PostgresPersistence {
             med.createdAt,
           ]
         );
+        this.syncedMediaIds.add(med.id);
       }
 
       const messageIdSet = new Set<string>();
       for (const msg of state.messages) {
         if (!convIdSet.has(msg.conversationId) || !orgIdSet.has(msg.organizationId)) continue;
         messageIdSet.add(msg.id);
+        const digest = `${msg.text}|${msg.deliveryStatus || ''}|${msg.editedAt || ''}|${msg.deletedAt || ''}`;
+        if (this.syncedMessageDigest.get(msg.id) === digest) continue;
         const senderId = msg.senderUserId && userIdSet.has(msg.senderUserId) ? msg.senderUserId : null;
         const attachmentId = msg.attachment?.id && mediaIdSet.has(msg.attachment.id) ? msg.attachment.id : null;
         await client.query(
           `INSERT INTO messages (
              id, conversation_id, organization_id, direction, system_type,
-             sender_user_id, text_content, attachment_id, sticker_id, forwarded, delivery_status, created_at
+             sender_user_id, text_content, attachment_id, sticker_id, forwarded,
+             delivery_status, reply_to_message_id, edited_at, deleted_at, created_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
            ON CONFLICT (id) DO UPDATE SET
              text_content = EXCLUDED.text_content,
-             delivery_status = EXCLUDED.delivery_status`,
+             delivery_status = EXCLUDED.delivery_status,
+             edited_at = EXCLUDED.edited_at,
+             deleted_at = EXCLUDED.deleted_at`,
           [
             msg.id,
             msg.conversationId,
@@ -331,9 +348,13 @@ export class PostgresPersistence {
             msg.stickerId ?? null,
             Boolean(msg.forwarded),
             msg.deliveryStatus ?? 'sent',
+            msg.replyTo?.id ?? null,
+            msg.editedAt ?? null,
+            msg.deletedAt ?? null,
             msg.createdAt,
           ]
         );
+        this.syncedMessageDigest.set(msg.id, digest);
       }
 
       if (Array.isArray(state.messageReactions)) {

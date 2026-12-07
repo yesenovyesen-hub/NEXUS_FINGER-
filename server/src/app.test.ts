@@ -404,5 +404,56 @@ describe('NEXUS 2.0 Backend API', () => {
       .get(`/api/conversations/${dmId}/messages`)
       .set('Authorization', `Bearer ${danaToken}`);
     expect(forbidden.status).toBe(403);
+
+    // Voice audio upload + voice message + reply + edit + delete
+    const voiceUpload = await request(ctx.app)
+      .post('/api/organizations/org_college/media')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .field('durationSeconds', '7')
+      .attach('file', Buffer.from('OggS-fake-voice-bytes-for-test'), { filename: 'voice.webm', contentType: 'audio/webm' });
+    expect(voiceUpload.status).toBe(201);
+    expect(voiceUpload.body.attachment.kind).toBe('voice');
+
+    const voiceSent = await request(ctx.app)
+      .post(`/api/conversations/${dmId}/messages`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ text: '', attachmentId: voiceUpload.body.attachment.id, replyToMessageId: sendRes.body.message.id });
+    expect(voiceSent.status).toBe(201);
+    expect(voiceSent.body.message.voice.durationSeconds).toBe(7);
+    expect(voiceSent.body.message.replyTo.id).toBe(sendRes.body.message.id);
+
+    const edited = await request(ctx.app)
+      .patch(`/api/conversations/${dmId}/messages/${sendRes.body.message.id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ text: 'Привет, Тимур! (обновлено)' });
+    expect(edited.status).toBe(200);
+    expect(edited.body.message.text).toBe('Привет, Тимур! (обновлено)');
+    expect(edited.body.message.editedAt).toBeTruthy();
+
+    const deleted = await request(ctx.app)
+      .delete(`/api/conversations/${dmId}/messages/${sendRes.body.message.id}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.message.deletedAt).toBeTruthy();
+
+    // Group creation + participant management + leave
+    const grp = await request(ctx.app)
+      .post('/api/chats/group')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ name: 'Проект NEXUS', memberUserIds: [regB.body.user.id] });
+    expect(grp.status).toBe(201);
+    const grpId = grp.body.conversation.id as string;
+
+    const membersRes = await request(ctx.app)
+      .get(`/api/chats/${grpId}/participants`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(membersRes.status).toBe(200);
+    expect(membersRes.body.participants).toHaveLength(2);
+
+    const leaveRes = await request(ctx.app)
+      .post(`/api/chats/${grpId}/leave`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(leaveRes.status).toBe(200);
+    expect(leaveRes.body.left).toBe(true);
   });
 });

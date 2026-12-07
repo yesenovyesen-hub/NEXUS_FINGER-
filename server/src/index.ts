@@ -33,7 +33,7 @@ async function bootstrap() {
   }
 
   const hub = new RealtimeHub(store);
-  const storage = createMediaStorage(uploadsDir);
+  const storage = createMediaStorage(uploadsDir, store.getPgPool());
   const { app, transfers, whatsapp } = createNexusApp({ store, hub, storage });
 
   const server = http.createServer(app);
