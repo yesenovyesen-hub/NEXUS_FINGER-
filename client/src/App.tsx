@@ -62,6 +62,7 @@ import type {
   OrgCategory,
   OrgMember,
   Organization,
+  PublicUserProfile,
   QuickReply,
   ReactionChange,
   Sticker,
@@ -164,6 +165,8 @@ export function App() {
   );
   const [tab, setTab] = useState<ListTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [globalPeople, setGlobalPeople] = useState<PublicUserProfile[]>([]);
+  const [searchingPeople, setSearchingPeople] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openPop, setOpenPop] = useState<null | 'picker' | 'quick' | 'actions' | 'new' | 'attachment'>(null);
   const [interfacePrefs, setInterfacePrefs] = useState(DEFAULT_INTERFACE);
@@ -604,6 +607,53 @@ export function App() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activeConvId]);
+
+  // Telegram-style live global user search directly from the main search input
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!authReady || !user || !q) {
+      setGlobalPeople([]);
+      setSearchingPeople(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPeople(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.searchUsers(q);
+        if (!cancelled) setGlobalPeople(res.users);
+      } catch {
+        if (!cancelled) setGlobalPeople([]);
+      } finally {
+        if (!cancelled) setSearchingPeople(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authReady, user, searchQuery]);
+
+  const handleOpenDirectFromSearch = useCallback(
+    async (target: PublicUserProfile) => {
+      try {
+        const res = await api.createDirectChat(target.id, activeOrgId || undefined);
+        setSection('dialogs');
+        setSearchQuery('');
+        setGlobalPeople([]);
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === res.conversation.id);
+          return exists ? prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)) : [res.conversation, ...prev];
+        });
+        setActiveConvId(res.conversation.id);
+        setMobileOpen(true);
+        if (activeOrgId) void loadOrgWorkspace(activeOrgId);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Не удалось открыть чат.', 'error');
+      }
+    },
+    [activeOrgId, loadOrgWorkspace, pushToast]
+  );
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -1279,7 +1329,7 @@ export function App() {
                   type="search"
                   enterKeyHint="search"
                   className="nx-input nx-input-search"
-                  placeholder="Поиск по контактам и сообщениям"
+                  placeholder="Поиск чатов и людей (@username)"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -1318,11 +1368,19 @@ export function App() {
             </div>
 
             <div className="nx-conv-list">
-              {filteredConversations.length === 0 ? (
-                <div className="nx-empty-state" style={{ padding: '36px 14px' }}>
+              {filteredConversations.length === 0 && !searchQuery.trim() ? (
+                <div className="nx-empty-state" style={{ padding: '36px 16px', gap: 12 }}>
                   <div style={{ fontSize: 13 }}>
-                    {conversations.length ? 'Ничего не найдено по текущему фильтру.' : 'В этой организации пока нет диалогов.'}
+                    {conversations.length ? 'Ничего не найдено по текущему фильтру.' : 'У вас пока нет диалогов.'}
                   </div>
+                  <button
+                    type="button"
+                    className="nx-btn nx-btn-primary nx-btn-sm"
+                    onClick={() => setModal({ type: 'new_direct_chat' })}
+                  >
+                    <MessageSquarePlus size={14} />
+                    <span>Найти человека по @username</span>
+                  </button>
                 </div>
               ) : (
                 filteredConversations.map((c) => {
@@ -1368,6 +1426,53 @@ export function App() {
                     </button>
                   );
                 })
+              )}
+
+              {searchQuery.trim() && (
+                <div style={{ padding: '10px 10px 14px', borderTop: filteredConversations.length ? '1px solid var(--border)' : 'none' }}>
+                  <div className="nx-section-label" style={{ padding: '0 4px 6px' }}>
+                    Люди в NEXUS
+                  </div>
+                  {searchingPeople ? (
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: '8px 4px' }}>
+                      Поиск пользователей...
+                    </div>
+                  ) : globalPeople.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {globalPeople.map((person) => (
+                        <button
+                          key={person.id}
+                          type="button"
+                          className="nx-user-result"
+                          onClick={() => void handleOpenDirectFromSearch(person)}
+                        >
+                          <div className="nx-avatar" style={{ position: 'relative' }}>
+                            {person.avatarInitials}
+                            {person.online && <span className="nx-online-dot" title="В сети" />}
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                            <div style={{ fontWeight: 600, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {person.name}
+                            </div>
+                            <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                              {person.username ? `@${person.username}` : 'Пользователь NEXUS'}
+                              {person.online ? ' · в сети' : ''}
+                            </div>
+                          </div>
+                          <span className="nx-chip">Написать</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : user.username && searchQuery.trim().replace(/^@/, '').toLowerCase() === user.username.toLowerCase() ? (
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: '8px 4px' }}>
+                      Это ваш собственный аккаунт (@{user.username}). Введите @username другого человека.
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: '8px 4px' }}>
+                      Пользователь «{searchQuery.trim()}» не найден.
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </>
