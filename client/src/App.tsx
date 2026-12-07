@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowRightLeft,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -241,6 +242,23 @@ export function App() {
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
   }, [theme]);
+
+  // Track real visual viewport height so iOS Safari / Android Chrome on-screen keyboards never cover the composer
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const syncViewport = () => {
+      document.documentElement.style.setProperty('--nx-vvh', `${Math.round(vv.height)}px`);
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+      document.documentElement.style.removeProperty('--nx-vvh');
+    };
+  }, []);
 
   // Sync browser back/forward navigation with About & Help page (/help)
   useEffect(() => {
@@ -1143,7 +1161,8 @@ export function App() {
               <div className="nx-search-box">
                 <Search size={14} className="nx-search-icon" />
                 <input
-                  type="text"
+                  type="search"
+                  enterKeyHint="search"
                   className="nx-input nx-input-search"
                   placeholder="Поиск по контактам и сообщениям"
                   value={searchQuery}
@@ -1248,7 +1267,7 @@ export function App() {
           </div>
         )}
 
-        {/* Authenticated User & Role Switcher (for testing RBAC & 15s Transfer live) */}
+        {/* Authenticated User & Role Switcher (desktop footer) */}
         <div className="nx-sidebar-footer">
           <button
             type="button"
@@ -1268,6 +1287,61 @@ export function App() {
             <UserCheck size={14} style={{ color: 'var(--ink-muted)', flex: 'none' }} />
           </button>
         </div>
+
+        {/* Mobile Bottom Tab Bar (thumb-zone navigation, hidden on desktop >= 821px) */}
+        <nav className="nx-mobile-tabbar" aria-label="Мобильная навигация" data-testid="mobile-bottom-nav">
+          <button
+            type="button"
+            className={`nx-mobile-tabbar-btn ${section === 'dialogs' ? 'active' : ''}`}
+            aria-current={section === 'dialogs' ? 'page' : undefined}
+            onClick={() => {
+              setSection('dialogs');
+              setMobileOpen(false);
+            }}
+          >
+            <span className="nx-mobile-tabbar-icon">
+              <MessageSquare size={19} />
+              {summaryCounts.needCount > 0 && (
+                <span className="nx-mobile-tabbar-badge mono">{summaryCounts.needCount}</span>
+              )}
+            </span>
+            <span>Диалоги</span>
+          </button>
+          <button
+            type="button"
+            className={`nx-mobile-tabbar-btn ${section === 'broadcasts' ? 'active' : ''}`}
+            aria-current={section === 'broadcasts' ? 'page' : undefined}
+            onClick={() => {
+              setSection('broadcasts');
+              setMobileOpen(true);
+            }}
+          >
+            <span className="nx-mobile-tabbar-icon">
+              <Megaphone size={19} />
+            </span>
+            <span>Рассылки</span>
+          </button>
+          <button
+            type="button"
+            className="nx-mobile-tabbar-btn"
+            onClick={openHelpPage}
+          >
+            <span className="nx-mobile-tabbar-icon">
+              <BookOpen size={19} />
+            </span>
+            <span>Справки</span>
+          </button>
+          <button
+            type="button"
+            className="nx-mobile-tabbar-btn"
+            onClick={() => setModal({ type: 'switch_user' })}
+          >
+            <span className="nx-mobile-tabbar-icon">
+              <span className="nx-mobile-tabbar-avatar mono">{user.avatarInitials}</span>
+            </span>
+            <span>{user.name}</span>
+          </button>
+        </nav>
         {interfacePrefs.resize && <div className="nx-panel-divider nx-panel-divider-left" {...layout.divider('sidebar')} />}
       </aside>
 
@@ -2035,6 +2109,7 @@ export function App() {
                     <textarea
                       ref={textareaRef}
                       className="nx-composer-input"
+                      enterKeyHint="send"
                       rows={1}
                       placeholder={uploadingMedia ? 'Загрузка вложения...' : 'Написать сообщение...'}
                       value={draft}

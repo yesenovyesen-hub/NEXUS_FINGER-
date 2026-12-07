@@ -263,20 +263,9 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({
         {error && <div className="nx-alert nx-alert-red">{error}</div>}
 
         {tab === 'image' ? (
-          <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 16, alignItems: 'start' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div
-                className="nx-checkerboard"
-                style={{
-                  width: 220,
-                  height: 220,
-                  borderRadius: 10,
-                  border: '1px solid var(--border-strong)',
-                  overflow: 'hidden',
-                  display: 'grid',
-                  placeItems: 'center',
-                }}
-              >
+          <div className="nx-sticker-editor-grid">
+            <div className="nx-sticker-preview-col">
+              <div className="nx-checkerboard nx-sticker-preview-box">
                 {imageSrc ? (
                   <canvas ref={canvasRef} width={512} height={512} style={{ width: '100%', height: '100%' }} />
                 ) : (
@@ -358,20 +347,9 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({
               </span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 16 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div
-                  style={{
-                    width: 220,
-                    height: 220,
-                    borderRadius: 10,
-                    background: '#0a0b0d',
-                    border: '1px solid var(--border-strong)',
-                    overflow: 'hidden',
-                    display: 'grid',
-                    placeItems: 'center',
-                  }}
-                >
+            <div className="nx-sticker-editor-grid">
+              <div className="nx-sticker-preview-col">
+                <div className="nx-sticker-preview-box nx-sticker-preview-video">
                   {videoSrc ? (
                     <video
                       ref={videoRef}
@@ -453,7 +431,7 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div className="nx-sticker-meta-grid">
           <div className="nx-field">
             <label>Название стикера</label>
             <input className="nx-input" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />

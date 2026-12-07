@@ -1,0 +1,11 @@
+{
+  "name": "NEXUS 2.0 — Swiss Terminal",
+  "short_name": "NEXUS",
+  "description": "Единая платформа коммуникаций для образовательных учреждений",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#121417",
+  "theme_color": "#121417",
+  "lang": "ru"
+}

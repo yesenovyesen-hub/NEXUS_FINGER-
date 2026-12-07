@@ -393,5 +393,9 @@ describe('NEXUS 2.0 Frontend Components', () => {
     const restoredTextarea = (await screen.findByPlaceholderText(/Написать сообщение/i)) as HTMLTextAreaElement;
     expect(restoredTextarea.value).toBe('Привет🔥 мир');
     expect(window.location.pathname).toBe('/');
+
+    // Mobile bottom navigation bar is mounted and provides thumb-zone access to Справки
+    const mobileNav = screen.getByTestId('mobile-bottom-nav');
+    expect(mobileNav).toBeInTheDocument();
   });
 });
