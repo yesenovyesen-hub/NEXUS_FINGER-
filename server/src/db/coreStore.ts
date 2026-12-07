@@ -18,6 +18,44 @@ export class CoreStore {
     return this.state.users.find((u) => u.email.toLowerCase() === clean);
   }
 
+  getUserByUsername(username: string): User | undefined {
+    const clean = username.trim().replace(/^@/, '').toLowerCase();
+    if (!clean) return undefined;
+    return this.state.users.find((u) => u.username?.toLowerCase() === clean);
+  }
+
+  addUser(user: User) {
+    this.state.users.push(user);
+    this.persist();
+  }
+
+  updateUser(userId: string, patch: Partial<User>): User | undefined {
+    const user = this.getUserById(userId);
+    if (!user) return undefined;
+    Object.assign(user, patch);
+    this.persist();
+    return user;
+  }
+
+  searchUsers(query: string, excludeUserId?: string, limit = 20): User[] {
+    const q = query.trim().replace(/^@/, '').toLowerCase();
+    return this.state.users
+      .filter((u) => {
+        if (excludeUserId && u.id === excludeUserId) return false;
+        if (!q) return true;
+        return (
+          u.name.toLowerCase().includes(q) ||
+          (u.username?.toLowerCase().includes(q) ?? false) ||
+          u.email.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, limit);
+  }
+
+  getAllOrganizations(includeArchived = false): Organization[] {
+    return this.state.organizations.filter((o) => includeArchived || !o.archived);
+  }
+
   getMembership(organizationId: string, userId: string): OrganizationMembership | undefined {
     return this.state.memberships.find((m) => m.organizationId === organizationId && m.userId === userId);
   }
@@ -66,6 +104,66 @@ export class CoreStore {
   // --- Contacts & Conversations ---
   getConversationsForOrg(organizationId: string): Conversation[] {
     return this.state.conversations.filter((c) => c.organizationId === organizationId);
+  }
+
+  getConversationsVisibleToUser(organizationId: string, userId: string): Conversation[] {
+    return this.state.conversations.filter((c) => {
+      if (c.organizationId !== organizationId) return false;
+      if (c.channelType === 'direct' || c.channelType === 'group') {
+        return Array.isArray(c.participantIds) && c.participantIds.includes(userId);
+      }
+      return true;
+    });
+  }
+
+  hasConversationAccess(conv: Conversation, userId: string): boolean {
+    if (conv.channelType === 'direct' || conv.channelType === 'group') {
+      return Array.isArray(conv.participantIds) && conv.participantIds.includes(userId);
+    }
+    return Boolean(this.getMembership(conv.organizationId, userId));
+  }
+
+  getDirectConversationByKey(directKey: string): Conversation | undefined {
+    return this.state.conversations.find((c) => c.directKey === directKey);
+  }
+
+  getPeerUserIdsForUser(userId: string): string[] {
+    const peers = new Set<string>();
+    for (const c of this.state.conversations) {
+      if ((c.channelType === 'direct' || c.channelType === 'group') && Array.isArray(c.participantIds) && c.participantIds.includes(userId)) {
+        for (const pid of c.participantIds) {
+          if (pid !== userId) peers.add(pid);
+        }
+      }
+    }
+    return [...peers];
+  }
+
+  markConversationReadForUser(conversationId: string, userId: string): boolean {
+    const conv = this.getConversationById(conversationId);
+    if (!conv) return false;
+    let changed = false;
+    if (conv.channelType === 'direct' || conv.channelType === 'group') {
+      const map = (conv.unreadByUser ??= {});
+      if ((map[userId] || 0) > 0) {
+        map[userId] = 0;
+        changed = true;
+      }
+      for (const m of this.state.messages) {
+        if (m.conversationId === conversationId && m.direction !== 'sys' && m.senderUserId !== userId && m.deliveryStatus !== 'read') {
+          m.deliveryStatus = 'read';
+          changed = true;
+        }
+      }
+    } else if (conv.unreadCount > 0) {
+      conv.unreadCount = 0;
+      changed = true;
+    }
+    if (changed) {
+      conv.updatedAt = new Date().toISOString();
+      this.persist();
+    }
+    return changed;
   }
 
   getConversationById(id: string): Conversation | undefined {

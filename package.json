@@ -7,6 +7,7 @@
     "postinstall": "npm --prefix server ci && npm --prefix client ci",
     "build:demo": "npm --prefix server run build && node scripts/generate-demo-seed.mjs && npm --prefix client run build -- --mode demo",
     "deploy:demo": "npm run build:demo && wrangler pages deploy client/dist --project-name nexus-2-0 --branch main",
+    "deploy:live": "npm --prefix client run build && wrangler pages deploy client/dist --project-name nexus-2-0 --branch main",
     "dev": "concurrently -n API,WEB -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",

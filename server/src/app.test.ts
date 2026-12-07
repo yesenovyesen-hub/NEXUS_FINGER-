@@ -329,4 +329,80 @@ describe('NEXUS 2.0 Backend API', () => {
     expect(pref.status).toBe(200);
     expect(pref.body.preferences.theme).toBe('dark');
   });
+
+  it('supports user registration, @username search, private 1-on-1 direct messaging, and strict participant isolation', async () => {
+    const regA = await request(ctx.app).post('/api/auth/register').send({
+      name: 'Алия Нур',
+      username: 'aliya_nur',
+      email: 'aliya@example.com',
+      password: 'StrongPassword123!',
+    });
+    expect(regA.status).toBe(201);
+    expect(regA.body.user.username).toBe('aliya_nur');
+
+    const regB = await request(ctx.app).post('/api/auth/register').send({
+      name: 'Тимур Бек',
+      username: 'timur_bek',
+      email: 'timur@example.com',
+      password: 'StrongPassword456!',
+    });
+    expect(regB.status).toBe(201);
+
+    const tokenA = regA.body.token as string;
+    const tokenB = regB.body.token as string;
+
+    // Login by @username works
+    const loginB = await request(ctx.app).post('/api/auth/login').send({
+      identifier: '@timur_bek',
+      password: 'StrongPassword456!',
+    });
+    expect(loginB.status).toBe(200);
+
+    // Search users finds Timur and excludes self
+    const searchRes = await request(ctx.app)
+      .get('/api/users/search?q=timur')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.users.some((u: { id: string }) => u.id === regB.body.user.id)).toBe(true);
+
+    // Open direct chat between Aliya and Timur
+    const dmRes = await request(ctx.app)
+      .post('/api/chats/direct')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ targetUserId: regB.body.user.id });
+    expect(dmRes.status).toBe(201);
+    expect(dmRes.body.conversation.name).toBe('Тимур Бек');
+    const dmId = dmRes.body.conversation.id as string;
+
+    // Re-opening same DM reuses the same conversation
+    const dmAgain = await request(ctx.app)
+      .post('/api/chats/direct')
+      .set('Authorization', `Bearer ${tokenB}`)
+      .send({ targetUserId: regA.body.user.id });
+    expect(dmAgain.status).toBe(200);
+    expect(dmAgain.body.conversation.id).toBe(dmId);
+    expect(dmAgain.body.conversation.name).toBe('Алия Нур');
+
+    // Aliya sends a message to Timur
+    const sendRes = await request(ctx.app)
+      .post(`/api/conversations/${dmId}/messages`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ text: 'Привет, Тимур!' });
+    expect(sendRes.status).toBe(201);
+    expect(sendRes.body.message.direction).toBe('out');
+
+    // Timur reads the conversation and sees the message as incoming ('in')
+    const readB = await request(ctx.app)
+      .get(`/api/conversations/${dmId}/messages?markRead=1`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(readB.status).toBe(200);
+    expect(readB.body.messages[0].direction).toBe('in');
+    expect(readB.body.messages[0].text).toBe('Привет, Тимур!');
+
+    // Third user (Dana) MUST be blocked from reading their private DM
+    const forbidden = await request(ctx.app)
+      .get(`/api/conversations/${dmId}/messages`)
+      .set('Authorization', `Bearer ${danaToken}`);
+    expect(forbidden.status).toBe(403);
+  });
 });

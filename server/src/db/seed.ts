@@ -28,6 +28,7 @@ export function createSeedState(): DatabaseState {
     {
       id: 'u_admin',
       email: 'admin@nexus.local',
+      username: 'admin',
       name: 'Вы',
       passwordHash: demoPass,
       globalRole: 'admin' as const,
@@ -37,6 +38,7 @@ export function createSeedState(): DatabaseState {
     {
       id: 'u_valeriya',
       email: 'valeriya@nexus.local',
+      username: 'valeriya',
       name: 'Валерия',
       passwordHash: demoPass,
       globalRole: 'manager' as const,
@@ -46,6 +48,7 @@ export function createSeedState(): DatabaseState {
     {
       id: 'u_ablay',
       email: 'ablay@nexus.local',
+      username: 'ablay',
       name: 'Аблай',
       passwordHash: demoPass,
       globalRole: 'employee' as const,
@@ -55,6 +58,7 @@ export function createSeedState(): DatabaseState {
     {
       id: 'u_erasyl',
       email: 'erasyl@nexus.local',
+      username: 'erasyl',
       name: 'Ерасыл',
       passwordHash: demoPass,
       globalRole: 'employee' as const,
@@ -64,6 +68,7 @@ export function createSeedState(): DatabaseState {
     {
       id: 'u_dana',
       email: 'dana@nexus.local',
+      username: 'dana',
       name: 'Дана',
       passwordHash: demoPass,
       globalRole: 'employee' as const,
@@ -753,6 +758,181 @@ export function createSeedState(): DatabaseState {
         updatedAt: nowIso,
       },
     ],
+    processedWebhookIds: [],
+  };
+}
+
+/**
+ * Clean production initial state with ZERO seeded demo accounts or passwords.
+ * Creates the default NEXUS Messenger workspace (`org_nexus`) and builtin stickers;
+ * real users register via `POST /api/auth/register`.
+ */
+export function createProductionInitialState(): DatabaseState {
+  const nowIso = new Date().toISOString();
+  const orgId = 'org_nexus';
+
+  const stickerPacks = [
+    {
+      id: 'pack_swiss_ops',
+      userId: 'system',
+      organizationId: null,
+      name: 'Swiss Ops',
+      author: 'NEXUS 2.0',
+      source: 'builtin' as const,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'pack_edu_care',
+      userId: 'system',
+      organizationId: null,
+      name: 'Быстрые реакции',
+      author: 'NEXUS 2.0',
+      source: 'builtin' as const,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  const stickers = [
+    {
+      id: 'stk_1',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_swiss_ops',
+      name: 'Принято',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-1',
+      url: makeStickerSvg('ПРИНЯТО', '#0E9F6E', '#ECFDF5', '✅'),
+      emojis: ['✅', '👍'],
+      createdAt: nowIso,
+    },
+    {
+      id: 'stk_2',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_swiss_ops',
+      name: 'В работе',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-2',
+      url: makeStickerSvg('В РАБОТЕ', '#D97706', '#FFFBEB', '⚡'),
+      emojis: ['⚡', '⏳'],
+      createdAt: nowIso,
+    },
+    {
+      id: 'stk_3',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_swiss_ops',
+      name: 'Готово',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-3',
+      url: makeStickerSvg('ГОТОВО', '#111111', '#F7F7F5', '🎯'),
+      emojis: ['🎯', '👌'],
+      createdAt: nowIso,
+    },
+    {
+      id: 'stk_4',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_swiss_ops',
+      name: 'Срочно',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-4',
+      url: makeStickerSvg('СРОЧНО', '#E03124', '#FEF2F2', '🔔'),
+      emojis: ['🔔', '❗'],
+      createdAt: nowIso,
+    },
+    {
+      id: 'stk_5',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_edu_care',
+      name: 'Спасибо',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-5',
+      url: makeStickerSvg('СПАСИБО', '#2563EB', '#EFF6FF', '🙏'),
+      emojis: ['🙏', '❤️'],
+      createdAt: nowIso,
+    },
+    {
+      id: 'stk_6',
+      userId: 'system',
+      organizationId: null,
+      packId: 'pack_edu_care',
+      name: 'Отлично',
+      mimeType: 'image/svg+xml',
+      isAnimated: false,
+      width: 512,
+      height: 512,
+      sizeBytes: 620,
+      storageKey: 'builtin-6',
+      url: makeStickerSvg('ОТЛИЧНО', '#0E9F6E', '#ECFDF5', '🎉'),
+      emojis: ['🎉', '👏'],
+      createdAt: nowIso,
+    },
+  ];
+
+  return {
+    users: [],
+    organizations: [
+      {
+        id: orgId,
+        slug: 'nexus-messenger',
+        name: 'NEXUS Чаты',
+        category: 'other',
+        description: 'Личные и групповые чаты NEXUS 2.0 в реальном времени',
+        phone: '',
+        archived: false,
+        archivedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    memberships: [],
+    contacts: [],
+    conversations: [],
+    messages: [],
+    messageReactions: [],
+    media: [],
+    transferRequests: [],
+    transferAuditHistory: [],
+    customLabels: [
+      { id: 'lbl_nx_1', organizationId: orgId, name: 'Ответить', color: 'amber', createdAt: nowIso },
+      { id: 'lbl_nx_2', organizationId: orgId, name: 'Важно', color: 'red', createdAt: nowIso },
+      { id: 'lbl_nx_3', organizationId: orgId, name: 'Работа', color: 'neutral', createdAt: nowIso },
+      { id: 'lbl_nx_4', organizationId: orgId, name: 'Личное', color: 'emerald', createdAt: nowIso },
+    ],
+    quickReplies: [
+      { id: 'qr_nx_1', organizationId: orgId, text: 'Привет! Сейчас посмотрю и отвечу.', createdAt: nowIso },
+      { id: 'qr_nx_2', organizationId: orgId, text: 'Принято, спасибо!', createdAt: nowIso },
+    ],
+    emojiPreferences: [],
+    stickerPacks,
+    stickers,
+    userStickerStates: [],
+    broadcasts: [],
+    userPreferences: [],
     processedWebhookIds: [],
   };
 }

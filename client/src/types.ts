@@ -7,10 +7,24 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 export interface User {
   id: string;
   email: string;
+  username?: string | null;
   name: string;
+  bio?: string;
   globalRole: Role;
   avatarInitials: string;
   organizationIds?: string[];
+  online?: boolean;
+  lastSeenAt?: string | null;
+}
+
+export interface PublicUserProfile {
+  id: string;
+  name: string;
+  username: string | null;
+  avatarInitials: string;
+  bio: string;
+  online: boolean;
+  lastSeenAt: string | null;
 }
 
 export interface OrgMember {
@@ -111,6 +125,12 @@ export interface Conversation {
   name: string;
   phone: string;
   kind: string;
+  channelType?: 'workspace' | 'direct' | 'group';
+  participantIds?: string[];
+  peerUserId?: string;
+  peerUsername?: string | null;
+  peerOnline?: boolean;
+  peerLastSeenAt?: string | null;
   isGroup: boolean;
   memberCount: number;
   status: 'open' | 'done';

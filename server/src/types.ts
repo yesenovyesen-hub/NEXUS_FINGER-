@@ -9,10 +9,13 @@ export type TransferStatus = 'pending' | 'accepted' | 'rejected' | 'expired';
 export interface User {
   id: string;
   email: string;
+  username?: string;
   name: string;
+  bio?: string;
   passwordHash: string;
   globalRole: Role;
   avatarInitials: string;
+  lastSeenAt?: string | null;
   createdAt: string;
 }
 
@@ -112,6 +115,8 @@ export interface PinnedMessage {
   pinnedAt: string;
 }
 
+export type ConversationChannelType = 'workspace' | 'direct' | 'group';
+
 export interface Conversation {
   id: string;
   organizationId: string;
@@ -119,6 +124,10 @@ export interface Conversation {
   name: string;
   phone: string;
   kind: string;
+  channelType?: ConversationChannelType;
+  directKey?: string | null;
+  participantIds?: string[];
+  unreadByUser?: Record<string, number>;
   isGroup: boolean;
   memberCount: number;
   status: ConversationStatus;

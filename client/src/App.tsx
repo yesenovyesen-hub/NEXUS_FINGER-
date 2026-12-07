@@ -13,8 +13,10 @@ import {
   Film,
   Forward,
   History,
+  LogOut,
   Megaphone,
   MessageSquare,
+  MessageSquarePlus,
   MoreHorizontal,
   PanelRight,
   Pin,
@@ -33,6 +35,8 @@ import {
 } from 'lucide-react';
 import { api, connectRealtime, getStoredToken, resolveAssetUrl, resolveDownloadUrl, setStoredToken } from './api/client';
 import { PublicDemoNotice } from './components/PublicDemoNotice';
+import { AuthScreen } from './components/AuthScreen';
+import { UserDirectoryModal } from './components/UserDirectoryModal';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
 import { EmojiLibrary } from './components/EmojiLibrary';
@@ -123,6 +127,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [demoUsers, setDemoUsers] = useState<User[]>([]);
   const [authReady, setAuthReady] = useState(false);
+  const [needsAuth, setNeedsAuth] = useState(false);
   const [bootError, setBootError] = useState('');
   const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppStatus | null>(null);
 
@@ -206,6 +211,8 @@ export function App() {
     | { type: 'org_create' }
     | { type: 'org_edit'; org: Organization }
     | { type: 'org_archive'; org: Organization }
+    | { type: 'new_direct_chat' }
+    | { type: 'new_user_group' }
     | { type: 'new_contact' }
     | { type: 'new_group' }
     | { type: 'rename_contact' }
@@ -359,18 +366,46 @@ export function App() {
     }));
   }, []);
 
-  // Bootstrap authentication (auto-sign into demo Admin on fresh local launch)
+  // Bootstrap authentication (uses real login/register in production; auto-signs into demo Admin in local dev & public demo)
   const bootstrapSession = useCallback(
     async (explicitUserId?: string) => {
       setBootError('');
+      setNeedsAuth(false);
       try {
         if (explicitUserId) await preferenceWrites.current;
-        const usersRes = await api.getDemoUsers();
-        setDemoUsers(usersRes.users);
+
+        let availableDemoUsers: User[] = [];
+        let demoDisabled = false;
+        try {
+          const usersRes = await api.getDemoUsers();
+          availableDemoUsers = usersRes.users;
+          setDemoUsers(usersRes.users);
+        } catch (demoErr) {
+          const status = (demoErr as { status?: number })?.status;
+          if (status === 404) {
+            demoDisabled = true;
+            setDemoUsers([]);
+          } else {
+            throw demoErr;
+          }
+        }
 
         let token = getStoredToken();
-        if (explicitUserId || !token) {
-          const loginRes = await api.login({ userId: explicitUserId || 'u_admin' });
+        if (explicitUserId && !demoDisabled) {
+          const loginRes = await api.login({ userId: explicitUserId });
+          token = loginRes.token;
+          setStoredToken(token);
+          setUser(loginRes.user);
+          setTheme(loginRes.preferences.theme);
+          setWhatsappStatus(loginRes.whatsapp);
+        } else if (!token) {
+          if (demoDisabled || availableDemoUsers.length === 0) {
+            setUser(null);
+            setNeedsAuth(true);
+            setAuthReady(true);
+            return;
+          }
+          const loginRes = await api.login({ userId: 'u_admin' });
           token = loginRes.token;
           setStoredToken(token);
           setUser(loginRes.user);
@@ -389,10 +424,13 @@ export function App() {
         await Promise.all([loadOrganizations(), loadStickers()]);
         setAuthReady(true);
       } catch (err) {
-        // Retry with fresh demo login if stale token
+        const status = (err as { status?: number })?.status;
+        // Stale/expired token handling
         if (!explicitUserId && getStoredToken()) {
           setStoredToken(null);
           try {
+            const usersRes = await api.getDemoUsers();
+            setDemoUsers(usersRes.users);
             const loginRes = await api.login({ userId: 'u_admin' });
             setStoredToken(loginRes.token);
             const me = await api.me();
@@ -406,8 +444,19 @@ export function App() {
             setAuthReady(true);
             return;
           } catch (inner) {
+            const innerStatus = (inner as { status?: number })?.status;
+            if (innerStatus === 404 || status === 401) {
+              setDemoUsers([]);
+              setUser(null);
+              setNeedsAuth(true);
+              setAuthReady(true);
+              return;
+            }
             setBootError(inner instanceof Error ? inner.message : 'Сервер NEXUS недоступен.');
           }
+        } else if (status === 401) {
+          setUser(null);
+          setNeedsAuth(true);
         } else {
           setBootError(err instanceof Error ? err.message : 'Сервер NEXUS недоступен.');
         }
@@ -416,6 +465,19 @@ export function App() {
     },
     [loadOrganizations, loadStickers]
   );
+
+  const handleLogout = useCallback(() => {
+    setStoredToken(null);
+    setModal(null);
+    setOpenPop(null);
+    setUser(null);
+    setOrganizations([]);
+    setActiveOrgId('');
+    setConversations([]);
+    setActiveConvId(null);
+    setMessages([]);
+    setNeedsAuth(true);
+  }, []);
 
   useEffect(() => {
     void bootstrapSession();
@@ -462,7 +524,27 @@ export function App() {
 
     const disconnect = connectRealtime(token, (ev) => {
       if (ev.type === 'connected') {
+        const connectedPayload = ev.payload as { onlineUserIds?: string[] } | undefined;
+        if (Array.isArray(connectedPayload?.onlineUserIds)) {
+          const onlineSet = new Set(connectedPayload.onlineUserIds);
+          setConversations((prev) =>
+            prev.map((c) => (c.peerUserId ? { ...c, peerOnline: onlineSet.has(c.peerUserId) } : c))
+          );
+        }
         if (activeConvRef.current) void loadConversationMessages(activeConvRef.current, false);
+        return;
+      }
+      if (ev.type === 'presence:updated') {
+        const p = ev.payload as { userId?: string; online?: boolean; lastSeenAt?: string };
+        if (p?.userId) {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.peerUserId === p.userId
+                ? { ...c, peerOnline: Boolean(p.online), ...(p.lastSeenAt ? { peerLastSeenAt: p.lastSeenAt } : {}) }
+                : c
+            )
+          );
+        }
         return;
       }
       if (ev.type === 'message:reaction') {
@@ -491,7 +573,7 @@ export function App() {
       };
       const targetConvId = payload?.conversationId || payload?.conversation?.id || payload?.transfer?.conversationId;
       if (targetConvId && targetConvId === activeConvId) {
-        void loadConversationMessages(activeConvId, false);
+        void loadConversationMessages(activeConvId, ev.type === 'message:new');
       }
       if (ev.type === 'transfer:expired' && payload?.transfer) {
         pushToast(`Время подтверждения передачи (${payload.transfer.toUserName}) истекло. Прежний ответственный сохранён.`, 'amber');
@@ -1016,6 +1098,10 @@ export function App() {
     );
   }
 
+  if (needsAuth) {
+    return <AuthScreen onAuthenticated={() => bootstrapSession()} />;
+  }
+
   if (bootError || !user) {
     return (
       <div style={{ height: '100dvh', display: 'grid', placeItems: 'center', padding: 24, background: 'var(--bg-canvas)' }}>
@@ -1079,8 +1165,35 @@ export function App() {
                   <Plus size={16} />
                 </button>
                 {openPop === 'new' && (
-                  <div className="nx-dropdown nx-dropdown-right" style={{ minWidth: 196 }}>
+                  <div className="nx-dropdown nx-dropdown-right" style={{ minWidth: 218 }}>
                     <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <button
+                        type="button"
+                        className="nx-menu-item"
+                        onClick={() => {
+                          setOpenPop(null);
+                          setModal({ type: 'new_direct_chat' });
+                        }}
+                      >
+                        <span className="nx-menu-item-left">
+                          <MessageSquarePlus size={14} />
+                          <span>Написать человеку</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nx-menu-item"
+                        onClick={() => {
+                          setOpenPop(null);
+                          setModal({ type: 'new_user_group' });
+                        }}
+                      >
+                        <span className="nx-menu-item-left">
+                          <Users size={14} />
+                          <span>Новый групповой чат</span>
+                        </span>
+                      </button>
+                      <div style={{ height: 1, background: 'var(--border)', margin: '3px 6px' }} />
                       <button
                         type="button"
                         className="nx-menu-item"
@@ -1227,7 +1340,10 @@ export function App() {
                         setMobileOpen(true);
                       }}
                     >
-                      <div className={`nx-avatar ${c.isGroup ? 'group' : ''}`}>{getInitials(c.name)}</div>
+                      <div className={`nx-avatar ${c.isGroup ? 'group' : ''}`} style={{ position: 'relative' }}>
+                        {getInitials(c.name)}
+                        {c.peerOnline && <span className="nx-online-dot" title="В сети" />}
+                      </div>
                       <div className="nx-conv-body">
                         <div className="nx-conv-row1">
                           <span className="nx-conv-name">{c.name}</span>
@@ -1380,7 +1496,10 @@ export function App() {
                 <ArrowLeft size={18} />
               </button>
 
-              <div className={`nx-avatar ${activeConv.isGroup ? 'group' : ''}`}>{getInitials(activeConv.name)}</div>
+              <div className={`nx-avatar ${activeConv.isGroup ? 'group' : ''}`} style={{ position: 'relative' }}>
+                {getInitials(activeConv.name)}
+                {activeConv.peerOnline && <span className="nx-online-dot" title="В сети" />}
+              </div>
 
               <div className="nx-chat-who">
                 <div className="nx-chat-title-row">
@@ -1388,14 +1507,20 @@ export function App() {
                   {activeConv.status === 'done' && <span className="nx-chip green">Завершён</span>}
                 </div>
                 <div className="nx-chat-sub">
-                  {[
-                    activeConv.kind,
-                    activeConv.phone,
-                    activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
-                    `Ответственный: ${activeConv.ownerName}`,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
+                  {activeConv.channelType === 'direct'
+                    ? [activeConv.peerOnline ? 'в сети' : 'не в сети', activeConv.peerUsername ? `@${activeConv.peerUsername}` : '']
+                        .filter(Boolean)
+                        .join(' · ')
+                    : activeConv.channelType === 'group'
+                      ? `Групповой чат · Участников: ${activeConv.memberCount}`
+                      : [
+                          activeConv.kind,
+                          activeConv.phone,
+                          activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
+                          `Ответственный: ${activeConv.ownerName}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                 </div>
               </div>
 
@@ -1693,6 +1818,10 @@ export function App() {
                       onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
                       onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
                       onDoubleClick={(event) => { if (canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
+                      {activeConv.channelType === 'group' && m.direction === 'in' && m.senderName && (
+                        <div className="nx-msg-sender-name">{m.senderName}</div>
+                      )}
+
                       {m.forwarded && (
                         <div className="nx-msg-fwd">
                           <Forward size={11} />
@@ -2497,41 +2626,87 @@ export function App() {
         />
       )}
 
+      {(modal?.type === 'new_direct_chat' || modal?.type === 'new_user_group') && (
+        <UserDirectoryModal
+          mode={modal.type === 'new_direct_chat' ? 'direct' : 'group'}
+          organizationId={activeOrgId || undefined}
+          onClose={() => setModal(null)}
+          onSelectConversation={(conv) => {
+            setSection('dialogs');
+            setConversations((prev) => {
+              const exists = prev.some((c) => c.id === conv.id);
+              return exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+            });
+            setActiveConvId(conv.id);
+            setMobileOpen(true);
+            if (activeOrgId) void loadOrgWorkspace(activeOrgId);
+          }}
+        />
+      )}
+
       {modal?.type === 'switch_user' && (
         <div className="nx-modal-backdrop" onClick={(e) => e.target === e.currentTarget && setModal(null)}>
-          <div className="nx-modal" role="dialog" aria-modal="true" aria-label="Смена сотрудника">
+          <div className="nx-modal" role="dialog" aria-modal="true" aria-label={demoUsers.length > 0 ? 'Смена сотрудника' : 'Аккаунт'}>
             <div className="nx-modal-header">
-              <h3 className="nx-modal-title">Сменить активного пользователя</h3>
+              <h3 className="nx-modal-title">{demoUsers.length > 0 ? 'Сменить активного пользователя' : 'Ваш аккаунт'}</h3>
               <button type="button" className="nx-btn nx-btn-ghost nx-btn-icon" onClick={() => setModal(null)}>
                 <X size={16} />
               </button>
             </div>
-            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Позволяет проверить права ролей (Администратор / Менеджер / Сотрудник), изоляцию организаций и принятие
-              15-секундных передач.
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {demoUsers.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  className={`nx-btn ${u.id === user.id ? 'nx-btn-primary' : ''}`}
-                  style={{ justifyContent: 'space-between', height: 42, padding: '0 12px' }}
-                  onClick={async () => {
-                    setModal(null);
-                    await bootstrapSession(u.id);
-                    pushToast(`Вы вошли как ${u.name} (${ROLE_LABELS[u.globalRole]}).`, 'info');
-                  }}
-                >
-                  <span>
-                    {u.name} ({u.email})
-                  </span>
-                  <span className="mono" style={{ fontSize: 11 }}>
-                    {ROLE_LABELS[u.globalRole]}
-                  </span>
-                </button>
-              ))}
-            </div>
+            {demoUsers.length > 0 ? (
+              <>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  Позволяет проверить права ролей (Администратор / Менеджер / Сотрудник), изоляцию организаций и принятие
+                  15-секундных передач.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {demoUsers.map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className={`nx-btn ${u.id === user.id ? 'nx-btn-primary' : ''}`}
+                      style={{ justifyContent: 'space-between', height: 42, padding: '0 12px' }}
+                      onClick={async () => {
+                        setModal(null);
+                        await bootstrapSession(u.id);
+                        pushToast(`Вы вошли как ${u.name} (${ROLE_LABELS[u.globalRole]}).`, 'info');
+                      }}
+                    >
+                      <span>
+                        {u.name} ({u.email})
+                      </span>
+                      <span className="mono" style={{ fontSize: 11 }}>
+                        {ROLE_LABELS[u.globalRole]}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0' }}>
+                  <div className="nx-avatar" style={{ width: 44, height: 44, fontSize: 15 }}>
+                    {user.avatarInitials}
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>{user.name}</div>
+                    <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                      {user.username ? `@${user.username} · ` : ''}
+                      {user.email}
+                    </div>
+                  </div>
+                </div>
+                <div className="nx-modal-footer">
+                  <button type="button" className="nx-btn" onClick={() => setModal(null)}>
+                    Закрыть
+                  </button>
+                  <button type="button" className="nx-btn nx-btn-danger" onClick={handleLogout}>
+                    <LogOut size={14} />
+                    <span>Выйти</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -70,9 +70,20 @@ export interface S3AdapterConfig {
   secretAccessKey: string;
 }
 
+function sha256Hex(data: Buffer | string): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function hmacSha256(key: Buffer | string, data: string): Buffer {
+  return crypto.createHmac('sha256', key).update(data).digest();
+}
+
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 /**
- * S3 / Cloudflare R2 storage adapter architecture.
- * Ready for production wiring via @aws-sdk/client-s3 when S3 credentials are approved.
+ * Zero-dependency S3 / Cloudflare R2 storage adapter using standard AWS SigV4 over fetch.
  */
 export class S3StorageAdapter implements MediaStorageAdapter {
   readonly driver = 's3' as const;
@@ -82,31 +93,107 @@ export class S3StorageAdapter implements MediaStorageAdapter {
     this.config = config;
   }
 
-  async put(): Promise<StoredObject> {
-    throw new Error('S3StorageAdapter требует установки @aws-sdk/client-s3 и настройки S3_* переменных окружения.');
+  private buildObjectRequest(method: 'PUT' | 'GET' | 'DELETE', storageKey: string, body?: Buffer, contentType?: string) {
+    const cleanKey = path.basename(storageKey);
+    const endpoint = this.config.endpoint.replace(/\/+$/, '');
+    const baseUrl = new URL(endpoint);
+    const canonicalUri = `/${encodeRfc3986(this.config.bucket)}/${encodeRfc3986(cleanKey)}`;
+    const url = `${baseUrl.origin}${canonicalUri}`;
+
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const payloadHash = sha256Hex(body ?? Buffer.alloc(0));
+
+    const headerEntries: Array<[string, string]> = [
+      ['host', baseUrl.host],
+      ['x-amz-content-sha256', payloadHash],
+      ['x-amz-date', amzDate],
+    ];
+    if (contentType) {
+      headerEntries.push(['content-type', contentType]);
+    }
+    headerEntries.sort((a, b) => a[0].localeCompare(b[0]));
+
+    const canonicalHeaders = headerEntries.map(([k, v]) => `${k}:${v}\n`).join('');
+    const signedHeaders = headerEntries.map(([k]) => k).join(';');
+    const canonicalRequest = [method, canonicalUri, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+
+    const credentialScope = `${dateStamp}/${this.config.region}/s3/aws4_request`;
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+
+    const kDate = hmacSha256(`AWS4${this.config.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, this.config.region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+
+    const headers: Record<string, string> = {
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${this.config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    };
+    if (contentType) {
+      headers['content-type'] = contentType;
+    }
+
+    return { url, headers, cleanKey };
+  }
+
+  async put(buffer: Buffer, ext: string, mimeType: string): Promise<StoredObject> {
+    const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12) || '.bin';
+    const key = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt.startsWith('.') ? safeExt : '.' + safeExt}`;
+    const { url, headers } = this.buildObjectRequest('PUT', key, buffer, mimeType || 'application/octet-stream');
+    const resp = await fetch(url, { method: 'PUT', headers, body: new Uint8Array(buffer) });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`S3/R2 upload failed (${resp.status}): ${errText.slice(0, 200)}`);
+    }
+    return {
+      storageDriver: 's3',
+      storageKey: key,
+      sizeBytes: buffer.byteLength,
+    };
   }
 
   getStream(): fs.ReadStream | null {
     return null;
   }
 
-  async getBuffer(): Promise<Buffer | null> {
-    return null;
+  async getBuffer(storageKey: string): Promise<Buffer | null> {
+    const { url, headers } = this.buildObjectRequest('GET', storageKey);
+    const resp = await fetch(url, { method: 'GET', headers });
+    if (resp.status === 404) return null;
+    if (!resp.ok) {
+      throw new Error(`S3/R2 download failed (${resp.status})`);
+    }
+    const ab = await resp.arrayBuffer();
+    return Buffer.from(ab);
   }
 
-  async delete(): Promise<void> {
-    throw new Error('S3StorageAdapter не настроен.');
+  async delete(storageKey: string): Promise<void> {
+    const { url, headers } = this.buildObjectRequest('DELETE', storageKey);
+    const resp = await fetch(url, { method: 'DELETE', headers });
+    if (!resp.ok && resp.status !== 404) {
+      throw new Error(`S3/R2 delete failed (${resp.status})`);
+    }
   }
 }
 
 export function createMediaStorage(localDir: string): MediaStorageAdapter {
-  if (process.env.MEDIA_STORAGE_DRIVER === 's3' && process.env.S3_BUCKET && process.env.S3_ACCESS_KEY_ID) {
+  if (
+    process.env.MEDIA_STORAGE_DRIVER === 's3' &&
+    process.env.S3_ENDPOINT &&
+    process.env.S3_BUCKET &&
+    process.env.S3_ACCESS_KEY_ID &&
+    process.env.S3_SECRET_ACCESS_KEY
+  ) {
     return new S3StorageAdapter({
-      endpoint: process.env.S3_ENDPOINT || '',
+      endpoint: process.env.S3_ENDPOINT,
       region: process.env.S3_REGION || 'auto',
       bucket: process.env.S3_BUCKET,
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY || '',
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
     });
   }
   return new LocalStorageAdapter(localDir);

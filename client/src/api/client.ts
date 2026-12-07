@@ -8,6 +8,7 @@ import type {
   OrgCategory,
   OrgMember,
   Organization,
+  PublicUserProfile,
   QuickReply,
   ReactionChange,
   Sticker,
@@ -91,7 +92,18 @@ export const api = {
 
   getDemoUsers: () => apiRequest<{ users: User[] }>('/api/auth/demo-users'),
 
-  login: (body: { email?: string; password?: string; userId?: string }) =>
+  register: (body: { name: string; username: string; email: string; password: string }) =>
+    apiRequest<{
+      token: string;
+      user: User;
+      preferences: Preferences;
+      whatsapp: WhatsAppStatus;
+    }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  login: (body: { identifier?: string; email?: string; password?: string; userId?: string }) =>
     apiRequest<{
       token: string;
       user: User;
@@ -100,6 +112,21 @@ export const api = {
     }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  searchUsers: (q: string) =>
+    apiRequest<{ users: PublicUserProfile[] }>(`/api/users/search?q=${encodeURIComponent(q)}`),
+
+  createDirectChat: (targetUserId: string, organizationId?: string) =>
+    apiRequest<{ conversation: Conversation; created: boolean }>('/api/chats/direct', {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId, ...(organizationId ? { organizationId } : {}) }),
+    }),
+
+  createGroupChat: (name: string, memberUserIds: string[], organizationId?: string) =>
+    apiRequest<{ conversation: Conversation }>('/api/chats/group', {
+      method: 'POST',
+      body: JSON.stringify({ name, memberUserIds, ...(organizationId ? { organizationId } : {}) }),
     }),
 
   me: () =>
@@ -366,15 +393,30 @@ export function connectRealtime(
   let ws: WebSocket | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
+  let retryAttempt = 0;
 
   const explicitWs = import.meta.env.VITE_WS_URL;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const baseWs = explicitWs || `${proto}//${window.location.host}/ws`;
 
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer !== null) return;
+    const delay = Math.min(12_000, 1200 * Math.pow(1.6, retryAttempt));
+    retryAttempt = Math.min(retryAttempt + 1, 6);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      open();
+    }, delay);
+  };
+
   const open = () => {
     if (closed) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     try {
       ws = new WebSocket(`${baseWs}?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => {
+        retryAttempt = 0;
+      };
       ws.onmessage = (ev) => {
         try {
           const parsed = JSON.parse(ev.data);
@@ -384,22 +426,39 @@ export function connectRealtime(
         }
       };
       ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = window.setTimeout(open, 2500);
-        }
+        ws = null;
+        scheduleReconnect();
+      };
+      ws.onerror = () => {
+        // onclose will trigger reconnect
       };
     } catch {
-      if (!closed) {
-        reconnectTimer = window.setTimeout(open, 4000);
-      }
+      scheduleReconnect();
     }
   };
+
+  const handleResume = () => {
+    if (closed) return;
+    if (document.visibilityState === 'visible' && (!ws || ws.readyState === WebSocket.CLOSED)) {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      retryAttempt = 0;
+      open();
+    }
+  };
+
+  window.addEventListener('online', handleResume);
+  document.addEventListener('visibilitychange', handleResume);
 
   open();
 
   return () => {
     closed = true;
-    if (reconnectTimer) window.clearTimeout(reconnectTimer);
+    window.removeEventListener('online', handleResume);
+    document.removeEventListener('visibilitychange', handleResume);
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     ws?.close();
   };
 }

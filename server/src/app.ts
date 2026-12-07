@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   createAuthMiddleware,
   getOrgRole,
+  hashPassword,
   hasRoleAtLeast,
   signToken,
   verifyPassword,
@@ -23,7 +24,7 @@ import {
   type MediaStorageAdapter,
 } from './storage/mediaStorage.js';
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
-import type { BroadcastRecipient, MediaAttachment, Message, Sticker } from './types.js';
+import type { BroadcastRecipient, Conversation, MediaAttachment, Message, Sticker } from './types.js';
 import { isReactionEmoji, parsePreferencesPatch } from './interactionPreferences.js';
 
 const MAX_VIDEO_SECONDS = Number(process.env.MEDIA_MAX_VIDEO_SECONDS || 20);
@@ -108,6 +109,82 @@ export function createNexusApp(deps: {
 
   const requireAuth = createAuthMiddleware(store);
 
+  const authRateHits = new Map<string, number[]>();
+  const checkAuthRateLimit = (req: express.Request, res: express.Response): boolean => {
+    if (process.env.NODE_ENV === 'test') return true;
+    const ip = (req.headers['x-forwarded-for']?.toString().split(',')[0] || req.socket.remoteAddress || 'unknown').trim();
+    const now = Date.now();
+    const windowMs = 5 * 60_000;
+    const recent = (authRateHits.get(ip) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= 25) {
+      res.status(429).json({ error: 'Слишком много попыток входа. Подождите пару минут и попробуйте снова.' });
+      return false;
+    }
+    recent.push(now);
+    authRateHits.set(ip, recent);
+    return true;
+  };
+
+  const makeInitials = (name: string): string => {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return name.trim().slice(0, 2).toUpperCase() || 'NX';
+  };
+
+  const serializeConversationForUser = (conv: Conversation, viewerUserId: string) => {
+    const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
+    const unreadCount = isPeerChat ? (conv.unreadByUser?.[viewerUserId] ?? 0) : conv.unreadCount;
+
+    if (conv.channelType === 'direct' && Array.isArray(conv.participantIds)) {
+      const peerId = conv.participantIds.find((id) => id !== viewerUserId) ?? conv.participantIds[0];
+      const peer = peerId ? store.getUserById(peerId) : undefined;
+      if (peer) {
+        const handle = peer.username ? `@${peer.username}` : peer.email;
+        return {
+          ...conv,
+          name: peer.name,
+          phone: handle,
+          kind: peer.username ? `@${peer.username}` : 'Личный чат',
+          unreadCount,
+          peerUserId: peer.id,
+          peerUsername: peer.username ?? null,
+          peerOnline: hub.isUserOnline(peer.id),
+          peerLastSeenAt: peer.lastSeenAt ?? null,
+        };
+      }
+    }
+
+    return {
+      ...conv,
+      unreadCount,
+      ...(conv.channelType === 'group' && Array.isArray(conv.participantIds)
+        ? { memberCount: conv.participantIds.length }
+        : {}),
+    };
+  };
+
+  const serializeMessageForUser = <T extends Message>(msg: T, conv: Conversation, viewerUserId: string): T => {
+    if ((conv.channelType === 'direct' || conv.channelType === 'group') && msg.direction !== 'sys') {
+      return {
+        ...msg,
+        direction: msg.senderUserId === viewerUserId ? 'out' : 'in',
+      };
+    }
+    return msg;
+  };
+
+  const broadcastConversationEvent = (
+    conv: Conversation,
+    type: 'message:new' | 'message:updated' | 'message:reaction' | 'conversation:updated',
+    payload: unknown
+  ) => {
+    if ((conv.channelType === 'direct' || conv.channelType === 'group') && Array.isArray(conv.participantIds)) {
+      hub.broadcastToUsers(conv.participantIds, type, payload, conv.organizationId);
+    } else {
+      hub.broadcastToOrg(conv.organizationId, type, payload);
+    }
+  };
+
   // ===========================================================================
   // 1. Health & Integration Status
   // ===========================================================================
@@ -117,7 +194,7 @@ export function createNexusApp(deps: {
       service: 'nexus-2.0-backend',
       timestamp: new Date().toISOString(),
       database: {
-        mode: 'local_persistent_json',
+        mode: store.persistenceMode === 'postgres' ? 'postgresql' : 'local_persistent_json',
         migrationsReady: true,
       },
       storage: {
@@ -129,7 +206,7 @@ export function createNexusApp(deps: {
   });
 
   // ===========================================================================
-  // 2. Authentication
+  // 2. Authentication & Public User Discovery
   // ===========================================================================
   app.get('/api/auth/demo-users', (_req, res) => {
     if (process.env.NODE_ENV === 'production') { res.status(404).json({ error: 'Demo login disabled' }); return; }
@@ -141,9 +218,80 @@ export function createNexusApp(deps: {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
     const schema = z.object({
-      email: z.string().email().optional(),
+      name: z.string().trim().min(2, 'Имя должно содержать минимум 2 символа.').max(60),
+      username: z
+        .string()
+        .trim()
+        .transform((v) => v.replace(/^@/, '').toLowerCase())
+        .refine((v) => /^[a-z0-9_]{3,24}$/.test(v), 'Юзернейм: от 3 до 24 символов (латиница, цифры, _).'),
+      email: z.string().trim().email('Введите корректный email.').transform((v) => v.toLowerCase()),
+      password: z.string().min(8, 'Пароль должен быть не короче 8 символов.').max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0]?.message || 'Некорректные данные регистрации.';
+      res.status(400).json({ error: firstIssue });
+      return;
+    }
+
+    if (store.getUserByEmail(parsed.data.email)) {
+      res.status(409).json({ error: 'Аккаунт с таким email уже существует.' });
+      return;
+    }
+    if (store.getUserByUsername(parsed.data.username)) {
+      res.status(409).json({ error: `Юзернейм @${parsed.data.username} уже занят.` });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const isFirstUser = store.getUsers().length === 0;
+    const user = {
+      id: `u_${crypto.randomUUID().slice(0, 10)}`,
+      email: parsed.data.email,
+      username: parsed.data.username,
+      name: parsed.data.name,
+      bio: '',
+      passwordHash: hashPassword(parsed.data.password),
+      globalRole: (isFirstUser ? 'admin' : 'employee') as 'admin' | 'employee',
+      avatarInitials: makeInitials(parsed.data.name),
+      lastSeenAt: nowIso,
+      createdAt: nowIso,
+    };
+
+    store.addUser(user);
+
+    // Ensure user belongs to the primary shared NEXUS messenger workspace
+    const defaultOrg = store.getOrganizationById('org_nexus') || store.getAllOrganizations(false)[0];
+    if (defaultOrg) {
+      store.addMembership({
+        id: `mem_${crypto.randomUUID().slice(0, 10)}`,
+        organizationId: defaultOrg.id,
+        userId: user.id,
+        role: isFirstUser ? 'admin' : 'employee',
+        createdAt: nowIso,
+      });
+    }
+
+    await store.flush();
+
+    const token = signToken(user);
+    const prefs = store.getUserPreferences(user.id);
+    res.status(201).json({
+      token,
+      user: sanitizeUser(user as unknown as Record<string, unknown>),
+      preferences: prefs,
+      whatsapp: whatsapp.getStatus(),
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
+    const schema = z.object({
+      identifier: z.string().trim().min(1).optional(),
+      email: z.string().trim().min(1).optional(),
       password: z.string().min(1).optional(),
       userId: z.string().min(1).optional(),
     });
@@ -153,17 +301,22 @@ export function createNexusApp(deps: {
       return;
     }
 
-    let user = parsed.data.email ? store.getUserByEmail(parsed.data.email) : undefined;
+    const rawLookup = parsed.data.identifier || parsed.data.email || '';
+    let user = rawLookup
+      ? rawLookup.includes('@') && !rawLookup.startsWith('@')
+        ? store.getUserByEmail(rawLookup)
+        : store.getUserByUsername(rawLookup) || store.getUserByEmail(rawLookup)
+      : undefined;
 
     if (parsed.data.userId && process.env.NODE_ENV !== 'production') {
       user = store.getUserById(parsed.data.userId);
     } else if (user && parsed.data.password) {
       if (!verifyPassword(parsed.data.password, user.passwordHash)) {
-        res.status(401).json({ error: 'Неверный email или пароль.' });
+        res.status(401).json({ error: 'Неверный логин или пароль.' });
         return;
       }
     } else {
-      res.status(401).json({ error: 'Укажите email и пароль.' });
+      res.status(401).json({ error: 'Укажите email / @username и пароль.' });
       return;
     }
 
@@ -192,6 +345,216 @@ export function createNexusApp(deps: {
     });
   });
 
+  app.get('/api/users/search', requireAuth, (req: AuthenticatedRequest, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const users = store.searchUsers(q, req.user!.id, 25).map((u) => ({
+      id: u.id,
+      name: u.name,
+      username: u.username ?? null,
+      avatarInitials: u.avatarInitials,
+      bio: u.bio ?? '',
+      online: hub.isUserOnline(u.id),
+      lastSeenAt: u.lastSeenAt ?? null,
+    }));
+    res.json({ users });
+  });
+
+  app.post('/api/chats/direct', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      targetUserId: z.string().min(1),
+      organizationId: z.string().min(1).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Выберите пользователя для чата.' });
+      return;
+    }
+    const me = req.user!;
+    const target = store.getUserById(parsed.data.targetUserId);
+    if (!target) {
+      res.status(404).json({ error: 'Пользователь не найден.' });
+      return;
+    }
+    if (target.id === me.id) {
+      res.status(400).json({ error: 'Нельзя создать личный чат с самим собой.' });
+      return;
+    }
+
+    const directKey = `dm:${[me.id, target.id].sort().join(':')}`;
+    const existing = store.getDirectConversationByKey(directKey);
+    if (existing) {
+      res.json({ conversation: serializeConversationForUser(existing, me.id), created: false });
+      return;
+    }
+
+    const myOrgs = store.getOrganizationsForUser(me.id, false);
+    const org =
+      (parsed.data.organizationId && myOrgs.find((o) => o.id === parsed.data.organizationId)) ||
+      store.getOrganizationById('org_nexus') ||
+      myOrgs[0];
+    if (!org) {
+      res.status(400).json({ error: 'Нет доступного рабочего пространства.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (!store.getMembership(org.id, me.id)) {
+      store.addMembership({ id: `mem_${crypto.randomUUID().slice(0, 10)}`, organizationId: org.id, userId: me.id, role: 'employee', createdAt: nowIso });
+    }
+    if (!store.getMembership(org.id, target.id)) {
+      store.addMembership({ id: `mem_${crypto.randomUUID().slice(0, 10)}`, organizationId: org.id, userId: target.id, role: 'employee', createdAt: nowIso });
+    }
+
+    const contactId = `ct_${crypto.randomUUID().slice(0, 10)}`;
+    const convId = `conv_${crypto.randomUUID().slice(0, 10)}`;
+    const contact = {
+      id: contactId,
+      organizationId: org.id,
+      name: target.name,
+      phone: target.username ? `@${target.username}` : target.email,
+      kind: target.username ? `@${target.username}` : 'Личный чат',
+      notes: '',
+      isGroup: false,
+      memberCount: 2,
+      whatsappOptIn: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const conversation: Conversation = {
+      id: convId,
+      organizationId: org.id,
+      contactId,
+      name: target.name,
+      phone: target.username ? `@${target.username}` : target.email,
+      kind: target.username ? `@${target.username}` : 'Личный чат',
+      channelType: 'direct',
+      directKey,
+      participantIds: [me.id, target.id],
+      unreadByUser: { [me.id]: 0, [target.id]: 0 },
+      isGroup: false,
+      memberCount: 2,
+      status: 'open',
+      ownerUserId: me.id,
+      ownerName: me.name,
+      unreadCount: 0,
+      tags: [],
+      reminderDueAt: null,
+      reminderFired: false,
+      pinnedMessageId: null,
+      lastActivityLabel: nowTimeLabel(),
+      updatedAt: nowIso,
+      createdAt: nowIso,
+    };
+
+    store.createConversation(contact, conversation);
+    await store.flush();
+
+    hub.broadcastToUsers([me.id, target.id], 'conversation:updated', { conversationId: convId }, org.id);
+    res.status(201).json({ conversation: serializeConversationForUser(conversation, me.id), created: true });
+  });
+
+  app.post('/api/chats/group', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      name: z.string().trim().min(2, 'Название группы минимум 2 символа.').max(80),
+      memberUserIds: z.array(z.string().min(1)).min(1, 'Добавьте хотя бы одного участника.').max(100),
+      organizationId: z.string().min(1).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Некорректные данные группы.' });
+      return;
+    }
+
+    const me = req.user!;
+    const uniqueIds = new Set<string>([me.id]);
+    for (const id of parsed.data.memberUserIds) {
+      if (store.getUserById(id)) uniqueIds.add(id);
+    }
+    const participantIds = [...uniqueIds];
+    if (participantIds.length < 2) {
+      res.status(400).json({ error: 'Нужно выбрать хотя бы одного другого пользователя.' });
+      return;
+    }
+
+    const myOrgs = store.getOrganizationsForUser(me.id, false);
+    const org =
+      (parsed.data.organizationId && myOrgs.find((o) => o.id === parsed.data.organizationId)) ||
+      store.getOrganizationById('org_nexus') ||
+      myOrgs[0];
+    if (!org) {
+      res.status(400).json({ error: 'Нет доступного рабочего пространства.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const timeLabel = nowTimeLabel();
+    for (const pid of participantIds) {
+      if (!store.getMembership(org.id, pid)) {
+        store.addMembership({ id: `mem_${crypto.randomUUID().slice(0, 10)}`, organizationId: org.id, userId: pid, role: 'employee', createdAt: nowIso });
+      }
+    }
+
+    const unreadByUser: Record<string, number> = {};
+    for (const pid of participantIds) unreadByUser[pid] = 0;
+
+    const contactId = `ct_${crypto.randomUUID().slice(0, 10)}`;
+    const convId = `conv_${crypto.randomUUID().slice(0, 10)}`;
+    const contact = {
+      id: contactId,
+      organizationId: org.id,
+      name: parsed.data.name,
+      phone: '',
+      kind: 'Группа',
+      notes: '',
+      isGroup: true,
+      memberCount: participantIds.length,
+      whatsappOptIn: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const conversation: Conversation = {
+      id: convId,
+      organizationId: org.id,
+      contactId,
+      name: parsed.data.name,
+      phone: '',
+      kind: 'Группа',
+      channelType: 'group',
+      directKey: null,
+      participantIds,
+      unreadByUser,
+      isGroup: true,
+      memberCount: participantIds.length,
+      status: 'open',
+      ownerUserId: me.id,
+      ownerName: me.name,
+      unreadCount: 0,
+      tags: [],
+      reminderDueAt: null,
+      reminderFired: false,
+      pinnedMessageId: null,
+      lastActivityLabel: timeLabel,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+    };
+
+    store.createConversation(contact, conversation);
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: convId,
+      organizationId: org.id,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${me.name} создал(а) группу «${parsed.data.name}» (${participantIds.length} уч.)`,
+      createdAt: nowIso,
+      timeLabel,
+    });
+    await store.flush();
+
+    hub.broadcastToUsers(participantIds, 'conversation:updated', { conversationId: convId }, org.id);
+    res.status(201).json({ conversation: serializeConversationForUser(conversation, me.id) });
+  });
+
   // ===========================================================================
   // 3. User Preferences (Theme)
   // ===========================================================================
@@ -213,10 +576,12 @@ export function createNexusApp(deps: {
     const user = req.user!;
     const orgs = store.getOrganizationsForUser(user.id, includeArchived).map((org) => {
       const role = getOrgRole(store, user.id, org.id);
-      const convs = store.getConversationsForOrg(org.id);
-      const unreadCount = convs.reduce((sum, c) => sum + c.unreadCount, 0);
+      const convs = store.getConversationsVisibleToUser(org.id, user.id);
+      const unreadOf = (c: Conversation) =>
+        c.channelType === 'direct' || c.channelType === 'group' ? (c.unreadByUser?.[user.id] ?? 0) : c.unreadCount;
+      const unreadCount = convs.reduce((sum, c) => sum + unreadOf(c), 0);
       const needReplyCount = convs.filter(
-        (c) => c.status === 'open' && (c.tags.includes('Ответить') || Boolean(c.reminderDueAt) || (c.unreadCount > 0 && !c.isGroup))
+        (c) => c.status === 'open' && (c.tags.includes('Ответить') || Boolean(c.reminderDueAt) || (unreadOf(c) > 0 && !c.isGroup))
       ).length;
       const members = store.getMembersForOrg(org.id).map((m) => ({
         userId: m.user.id,
@@ -381,7 +746,7 @@ export function createNexusApp(deps: {
     }
     transfers.sweepExpired();
 
-    const conversations = store.getConversationsForOrg(orgId).map((c) => {
+    const conversations = store.getConversationsVisibleToUser(orgId, req.user!.id).map((c) => {
       const msgs = store.getMessagesForConversation(c.id);
       const lastNonSys = [...msgs].reverse().find((m) => m.direction !== 'sys');
       const pinned = c.pinnedMessageId ? msgs.find((m) => m.id === c.pinnedMessageId) ?? null : null;
@@ -395,12 +760,15 @@ export function createNexusApp(deps: {
         else if (lastNonSys.attachment?.kind === 'image') previewText = 'Фото';
         else if (lastNonSys.attachment?.kind === 'document') previewText = `Файл: ${lastNonSys.attachment.fileName}`;
         else previewText = lastNonSys.text;
+        if (c.channelType === 'group' && lastNonSys.senderName) {
+          previewText = `${lastNonSys.senderName}: ${previewText}`;
+        }
       }
 
       return {
-        ...c,
+        ...serializeConversationForUser(c, req.user!.id),
         lastMessagePreview: previewText,
-        pinnedMessage: pinned,
+        pinnedMessage: pinned ? serializeMessageForUser(pinned, c, req.user!.id) : null,
         pendingTransfer,
       };
     });
@@ -491,24 +859,28 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к диалогу другой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     transfers.sweepExpired();
 
-    if (req.query.markRead === '1' && conv.unreadCount > 0) {
-      store.updateConversation(conv.id, { unreadCount: 0 });
-      hub.broadcastToOrg(conv.organizationId, 'conversation:updated', {
-        conversation: store.getConversationById(conv.id),
-      });
+    if (req.query.markRead === '1') {
+      const readChanged = store.markConversationReadForUser(conv.id, req.user!.id);
+      if (readChanged) {
+        broadcastConversationEvent(conv, 'conversation:updated', {
+          conversationId: conv.id,
+          conversation: store.getConversationById(conv.id),
+        });
+      }
     }
 
-    const messages = store.getMessagesWithReactions(conv.id);
+    const latestConv = store.getConversationById(conv.id) || conv;
+    const messages = store.getMessagesWithReactions(conv.id).map((m) => serializeMessageForUser(m, latestConv, req.user!.id));
     const pendingTransfer = store.getPendingTransferForConversation(conv.id) ?? null;
     const transferAudit = store.getTransferAuditForConversation(conv.id);
     res.json({
-      conversation: store.getConversationById(conv.id),
+      conversation: serializeConversationForUser(latestConv, req.user!.id),
       messages,
       pendingTransfer,
       transferAudit,
@@ -519,8 +891,8 @@ export function createNexusApp(deps: {
     const conv = store.getConversationById(req.params.id);
     if (!conv) { res.status(404).json({ error: 'Диалог не найден.' }); return; }
     const userId = req.user!.id;
-    if (!getOrgRole(store, userId, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к диалогу другой организации.' });
+    if (!store.hasConversationAccess(conv, userId)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     const message = store.getMessageById(req.params.messageId);
@@ -535,7 +907,7 @@ export function createNexusApp(deps: {
     }
     store.setMessageReaction(message.id, userId, emoji);
     const change = { conversationId: conv.id, messageId: message.id, userId, emoji };
-    hub.broadcastToOrg(conv.organizationId, 'message:reaction', change);
+    broadcastConversationEvent(conv, 'message:reaction', change);
     res.json(change);
   });
 
@@ -546,8 +918,8 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к диалогу другой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     if (conv.status === 'done') {
@@ -604,7 +976,10 @@ export function createNexusApp(deps: {
       return;
     }
 
-    const waResult = await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
+    const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
+    const waResult = isPeerChat
+      ? { mode: 'live' as const, deliveryStatus: 'sent' as const }
+      : await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();
     const message: Message = {
@@ -626,16 +1001,40 @@ export function createNexusApp(deps: {
     };
 
     store.addMessage(message);
+
+    let nextUnreadByUser = conv.unreadByUser ? { ...conv.unreadByUser } : undefined;
+    if (isPeerChat && Array.isArray(conv.participantIds)) {
+      nextUnreadByUser = { ...(conv.unreadByUser || {}) };
+      for (const pid of conv.participantIds) {
+        if (pid === req.user!.id) nextUnreadByUser[pid] = 0;
+        else nextUnreadByUser[pid] = (nextUnreadByUser[pid] || 0) + 1;
+      }
+    }
+
     const updatedConv = store.updateConversation(conv.id, {
       unreadCount: 0,
+      ...(nextUnreadByUser ? { unreadByUser: nextUnreadByUser } : {}),
       reminderDueAt: null,
       reminderFired: false,
       tags: conv.tags.filter((t) => t !== 'Ответить'),
       lastActivityLabel: timeLabel,
     });
 
-    hub.broadcastToOrg(conv.organizationId, 'message:new', { message, conversation: updatedConv });
-    res.status(201).json({ message, conversation: updatedConv, whatsappMode: waResult.mode });
+    await store.flush();
+
+    const targetConv = updatedConv || conv;
+    broadcastConversationEvent(targetConv, 'message:new', {
+      conversationId: conv.id,
+      messageId: message.id,
+      senderUserId: req.user!.id,
+      message,
+      conversation: updatedConv,
+    });
+    res.status(201).json({
+      message: serializeMessageForUser(message, targetConv, req.user!.id),
+      conversation: serializeConversationForUser(targetConv, req.user!.id),
+      whatsappMode: waResult.mode,
+    });
   });
 
   // Incoming message (auto-reopens completed conversation per MVP policy)
@@ -692,8 +1091,8 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к этой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
 
@@ -722,8 +1121,8 @@ export function createNexusApp(deps: {
       lastActivityLabel: timeLabel,
     });
 
-    hub.broadcastToOrg(conv.organizationId, 'conversation:updated', { conversation: updatedConv, message: sysMsg });
-    res.json({ conversation: updatedConv, message: sysMsg });
+    broadcastConversationEvent(updatedConv || conv, 'conversation:updated', { conversation: updatedConv, message: sysMsg });
+    res.json({ conversation: serializeConversationForUser(updatedConv || conv, req.user!.id), message: sysMsg });
   });
 
   app.post('/api/conversations/:id/reopen', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -732,16 +1131,16 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к этой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
 
     const updatedConv = store.updateConversation(conv.id, {
       status: 'open',
     });
-    hub.broadcastToOrg(conv.organizationId, 'conversation:updated', { conversation: updatedConv });
-    res.json({ conversation: updatedConv });
+    broadcastConversationEvent(updatedConv || conv, 'conversation:updated', { conversation: updatedConv });
+    res.json({ conversation: serializeConversationForUser(updatedConv || conv, req.user!.id) });
   });
 
   app.patch('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -750,8 +1149,8 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к этой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     const schema = z.object({
@@ -768,8 +1167,8 @@ export function createNexusApp(deps: {
       return;
     }
     const updatedConv = store.updateConversation(conv.id, parsed.data);
-    hub.broadcastToOrg(conv.organizationId, 'conversation:updated', { conversation: updatedConv });
-    res.json({ conversation: updatedConv });
+    broadcastConversationEvent(updatedConv || conv, 'conversation:updated', { conversation: updatedConv });
+    res.json({ conversation: serializeConversationForUser(updatedConv || conv, req.user!.id) });
   });
 
   app.post('/api/conversations/:id/pin', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -778,8 +1177,8 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, conv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к этой организации.' });
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId : null;
@@ -792,8 +1191,8 @@ export function createNexusApp(deps: {
     }
     store.setPinnedMessage(conv.id, messageId);
     const updatedConv = store.getConversationById(conv.id);
-    hub.broadcastToOrg(conv.organizationId, 'conversation:updated', { conversation: updatedConv });
-    res.json({ conversation: updatedConv, pinnedMessageId: messageId });
+    broadcastConversationEvent(updatedConv || conv, 'conversation:updated', { conversation: updatedConv });
+    res.json({ conversation: serializeConversationForUser(updatedConv || conv, req.user!.id), pinnedMessageId: messageId });
   });
 
   app.post('/api/conversations/:id/forward', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -802,8 +1201,8 @@ export function createNexusApp(deps: {
       res.status(404).json({ error: 'Исходный диалог не найден.' });
       return;
     }
-    if (!getOrgRole(store, req.user!.id, sourceConv.organizationId)) {
-      res.status(403).json({ error: 'Нет доступа к этой организации.' });
+    if (!store.hasConversationAccess(sourceConv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
       return;
     }
     const schema = z.object({

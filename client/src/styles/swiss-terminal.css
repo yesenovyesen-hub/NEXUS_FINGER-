@@ -2821,3 +2821,127 @@ textarea:focus-visible {
   }
   .nx-mobile-demo-notice { display: block; }
 }
+
+
+/* ============================================================================
+   REAL-TIME MESSENGER AUTH, DIRECTORY & PRESENCE
+   ============================================================================ */
+.nx-auth-shell {
+  min-height: 100dvh;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  padding: 20px 16px;
+  background: var(--bg-canvas);
+  overflow-y: auto;
+}
+
+.nx-auth-card {
+  width: min(420px, 100%);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.nx-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.nx-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.nx-auth-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  border-radius: calc(var(--radius-md) - 2px);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nx-auth-tab.active {
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.nx-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nx-auth-submit {
+  width: 100%;
+  height: 42px;
+  margin-top: 4px;
+  font-size: 14px;
+}
+
+.nx-user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 4px;
+  background: var(--bg-canvas);
+}
+
+.nx-user-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  min-height: 52px;
+  transition: background-color 120ms ease;
+}
+
+.nx-user-result:hover {
+  background: var(--bg-hover);
+}
+
+.nx-user-result.selected {
+  background: var(--bg-selected);
+}
+
+.nx-online-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--signal-green);
+  border: 2px solid var(--bg-panel);
+}
+
+.nx-msg-sender-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--signal-amber);
+  margin-bottom: 3px;
+}

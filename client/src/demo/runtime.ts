@@ -111,6 +111,45 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
     result = { preferences: store.updateUserPreferences(current().id, patch) };
   }
   else if (parts[0] === 'emojis') result = { emojiPreferences: store.updateEmojiPrefs(current().id, body) };
+  else if (parts[0] === 'users' && parts[1] === 'search') {
+    const q = url.searchParams.get('q') || '';
+    result = {
+      users: store.searchUsers(q, current().id, 25).map((u) => ({
+        id: u.id,
+        name: u.name,
+        username: u.username ?? null,
+        avatarInitials: u.avatarInitials,
+        bio: u.bio ?? '',
+        online: true,
+        lastSeenAt: u.lastSeenAt ?? null,
+      })),
+    };
+  } else if (parts[0] === 'chats' && parts[1] === 'direct' && method === 'POST') {
+    const me = current();
+    const target = store.getUserById(body.targetUserId || '') || fail('Пользователь не найден.', 404);
+    const directKey = `dm:${[me.id, target.id].sort().join(':')}`;
+    const existing = store.getDirectConversationByKey(directKey);
+    if (existing) {
+      result = { conversation: decorate(existing), created: false };
+    } else {
+      const orgId = body.organizationId || store.getOrganizationsForUser(me.id, false)[0]?.id || 'org_college';
+      const contact = { id: id('contact'), organizationId: orgId, name: target.name, phone: target.username ? `@${target.username}` : target.email, kind: target.username ? `@${target.username}` : 'Личный чат', notes: '', isGroup: false, memberCount: 2, whatsappOptIn: false, createdAt: now(), updatedAt: now() };
+      const conversation: Conversation = { ...contact, id: id('conv'), contactId: contact.id, channelType: 'direct', directKey, participantIds: [me.id, target.id], unreadByUser: { [me.id]: 0, [target.id]: 0 }, status: 'open', ownerUserId: me.id, ownerName: me.name, unreadCount: 0, tags: [], reminderDueAt: null, reminderFired: false, pinnedMessageId: null, lastActivityLabel: 'Сейчас' };
+      store.createConversation(contact, conversation);
+      result = { conversation: decorate(conversation), created: true };
+      emit(orgId, 'conversation:updated', { conversation });
+    }
+  } else if (parts[0] === 'chats' && parts[1] === 'group' && method === 'POST') {
+    const me = current();
+    if (!body.name?.trim()) fail('Введите название группы.');
+    const orgId = body.organizationId || store.getOrganizationsForUser(me.id, false)[0]?.id || 'org_college';
+    const participantIds = [...new Set<string>([me.id, ...(Array.isArray(body.memberUserIds) ? body.memberUserIds : [])])];
+    const contact = { id: id('contact'), organizationId: orgId, name: body.name.trim(), phone: '', kind: 'Группа', notes: '', isGroup: true, memberCount: participantIds.length, whatsappOptIn: false, createdAt: now(), updatedAt: now() };
+    const conversation: Conversation = { ...contact, id: id('conv'), contactId: contact.id, channelType: 'group', directKey: null, participantIds, status: 'open', ownerUserId: me.id, ownerName: me.name, unreadCount: 0, tags: [], reminderDueAt: null, reminderFired: false, pinnedMessageId: null, lastActivityLabel: 'Сейчас' };
+    store.createConversation(contact, conversation);
+    result = { conversation: decorate(conversation) };
+    emit(orgId, 'conversation:updated', { conversation });
+  }
   else if (parts[0] === 'organizations' && parts.length === 1) {
     if (method === 'GET') result = { organizations: store.getOrganizationsForUser(current().id, false).map((o) => {
       const conversations = store.getConversationsForOrg(o.id);
