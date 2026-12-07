@@ -129,6 +129,27 @@ export const api = {
       body: JSON.stringify({ name, memberUserIds, ...(organizationId ? { organizationId } : {}) }),
     }),
 
+  // Web Push Notifications
+  getPushPublicKey: () =>
+    apiRequest<{ publicKey: string; enabled: boolean }>('/api/push/public-key'),
+
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    apiRequest<{ subscribed: boolean; count: number }>('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(sub),
+    }),
+
+  unsubscribePush: (endpoint: string) =>
+    apiRequest<{ subscribed: boolean }>('/api/push/subscribe', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    }),
+
+  sendTestPush: () =>
+    apiRequest<{ attempted: number; delivered: number }>('/api/push/test', {
+      method: 'POST',
+    }),
+
   me: () =>
     apiRequest<{
       user: User;

@@ -266,6 +266,25 @@ export interface UserPreferences {
   updatedAt: string;
 }
 
+export interface PushSubscriptionRecord {
+  id: string;
+  userId: string;
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userAgent?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VapidKeyPair {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}
+
 export interface DatabaseState {
   users: User[];
   organizations: Organization[];
@@ -285,5 +304,7 @@ export interface DatabaseState {
   userStickerStates: UserStickerState[];
   broadcasts: Broadcast[];
   userPreferences: UserPreferences[];
+  pushSubscriptions?: PushSubscriptionRecord[];
+  vapidKeys?: VapidKeyPair | null;
   processedWebhookIds: string[];
 }

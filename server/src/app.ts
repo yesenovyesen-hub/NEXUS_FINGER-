@@ -24,6 +24,7 @@ import {
   type MediaStorageAdapter,
 } from './storage/mediaStorage.js';
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
+import { WebPushService } from './push/webPushService.js';
 import type { BroadcastRecipient, Conversation, MediaAttachment, Message, Sticker } from './types.js';
 import { isReactionEmoji, parsePreferencesPatch } from './interactionPreferences.js';
 
@@ -72,6 +73,7 @@ export function createNexusApp(deps: {
 }): NexusAppContext {
   const { store, hub, storage } = deps;
   const whatsapp = deps.whatsapp ?? new WhatsAppBusinessClient();
+  const webPush = new WebPushService(store);
   const transfers = new TransferService(store, hub);
   const app = express();
 
@@ -556,8 +558,63 @@ export function createNexusApp(deps: {
   });
 
   // ===========================================================================
-  // 3. User Preferences (Theme)
+  // 3. User Preferences & Web Push Subscriptions
   // ===========================================================================
+  app.get('/api/push/public-key', requireAuth, async (_req: AuthenticatedRequest, res) => {
+    const publicKey = webPush.getPublicKey();
+    await store.flush();
+    res.json({ publicKey, enabled: true });
+  });
+
+  app.post('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      endpoint: z.string().url().refine((u) => u.startsWith('https://'), 'Push endpoint must use HTTPS.'),
+      keys: z.object({
+        p256dh: z.string().min(20).max(200),
+        auth: z.string().min(10).max(100),
+      }),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Некорректные данные Web Push подписки.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    store.upsertPushSubscription({
+      id: `push_${crypto.randomUUID().slice(0, 10)}`,
+      userId: req.user!.id,
+      endpoint: parsed.data.endpoint,
+      keys: parsed.data.keys,
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 180),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.flush();
+    res.status(201).json({
+      subscribed: true,
+      count: store.getPushSubscriptionsForUser(req.user!.id).length,
+    });
+  });
+
+  app.delete('/api/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
+    if (endpoint) {
+      store.removePushSubscription(endpoint, req.user!.id);
+      await store.flush();
+    }
+    res.json({ subscribed: false });
+  });
+
+  app.post('/api/push/test', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const result = await webPush.sendToUsers([req.user!.id], {
+      title: 'NEXUS 2.0',
+      body: 'Уведомления работают! Новые сообщения будут приходить прямо сюда.',
+      tag: 'nexus-test',
+      timestamp: Date.now(),
+    });
+    res.json(result);
+  });
+
   app.patch('/api/preferences', requireAuth, (req: AuthenticatedRequest, res) => {
     const patch = parsePreferencesPatch(req.body);
     if (!patch) {
@@ -1030,6 +1087,34 @@ export function createNexusApp(deps: {
       message,
       conversation: updatedConv,
     });
+
+    // Deliver real-time Web Push notification to offline/background recipients (lock screen & notification shade)
+    if (isPeerChat && Array.isArray(conv.participantIds)) {
+      const recipientIds = conv.participantIds.filter((pid) => pid !== req.user!.id);
+      if (recipientIds.length > 0) {
+        const pushTitle =
+          conv.channelType === 'group' ? `${conv.name} · ${req.user!.name}` : req.user!.name;
+        const pushBody = text
+          ? text.slice(0, 180)
+          : sticker
+            ? `Стикер: ${sticker.name}`
+            : attachment?.kind === 'image'
+              ? 'Фото'
+              : attachment?.kind === 'video'
+                ? 'Видео'
+                : attachment?.kind === 'document'
+                  ? `Файл: ${attachment.fileName}`
+                  : 'Новое сообщение';
+        void webPush.sendToUsers(recipientIds, {
+          title: pushTitle,
+          body: pushBody,
+          conversationId: conv.id,
+          tag: `nexus-conv-${conv.id}`,
+          timestamp: Date.now(),
+        });
+      }
+    }
+
     res.status(201).json({
       message: serializeMessageForUser(message, targetConv, req.user!.id),
       conversation: serializeConversationForUser(targetConv, req.user!.id),

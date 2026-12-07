@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Monitor, Moon, MoreVertical, SlidersHorizontal, SmilePlus, Sun } from 'lucide-react';
+import { Bell, BellOff, BookOpen, Check, Monitor, Moon, MoreVertical, SlidersHorizontal, SmilePlus, Sun } from 'lucide-react';
 import type { ThemePreference } from '../types';
+import type { PushSupportState } from '../utils/pushNotifications';
 
 interface SettingsMenuProps {
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onOpenHelp: () => void;
   onOpenInteraction: (section: 'interface' | 'reactions') => void;
+  pushState?: PushSupportState;
+  onTogglePush?: () => void;
 }
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.ReactNode }> = [
@@ -15,7 +18,14 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'system', label: 'Системная', icon: <Monitor size={14} /> },
 ];
 
-export const SettingsMenu: React.FC<SettingsMenuProps> = ({ theme, onChangeTheme, onOpenHelp, onOpenInteraction }) => {
+export const SettingsMenu: React.FC<SettingsMenuProps> = ({
+  theme,
+  onChangeTheme,
+  onOpenHelp,
+  onOpenInteraction,
+  pushState,
+  onTogglePush,
+}) => {
   const [open, setOpen] = useState(false);
   const [themeExpanded, setThemeExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -121,6 +131,32 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({ theme, onChangeTheme
             <button type="button" role="menuitem" className="nx-menu-item" onClick={() => { setOpen(false); onOpenInteraction('reactions'); }}>
               <span className="nx-menu-item-left"><SmilePlus size={15} />Реакции на сообщения</span>
             </button>
+
+            {onTogglePush && pushState && pushState !== 'unsupported' && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nx-menu-item"
+                onClick={() => {
+                  setOpen(false);
+                  onTogglePush();
+                }}
+              >
+                <span className="nx-menu-item-left">
+                  {pushState === 'enabled' ? <Bell size={15} /> : <BellOff size={15} />}
+                  <span>Уведомления</span>
+                </span>
+                <span className="mono" style={{ fontSize: 11, color: pushState === 'enabled' ? 'var(--signal-green)' : 'var(--ink-muted)' }}>
+                  {pushState === 'enabled'
+                    ? 'Вкл'
+                    : pushState === 'denied'
+                      ? 'Блок'
+                      : pushState === 'ios_needs_pwa'
+                        ? 'PWA'
+                        : 'Выкл'}
+                </span>
+              </button>
+            )}
 
             {/* Option 2: Справки (About & Help page with interactive ASCII experience) */}
             <button

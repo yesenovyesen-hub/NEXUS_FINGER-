@@ -1,4 +1,4 @@
-import type { Broadcast, Contact, Conversation, CustomLabel, DatabaseState, EmojiPreferences, MediaAttachment, Message, Organization, OrganizationMembership, QuickReply, Sticker, StickerPack, TransferAuditRecord, TransferRequest, User, UserPreferences, UserStickerState } from '../types.js';
+import type { Broadcast, Contact, Conversation, CustomLabel, DatabaseState, EmojiPreferences, MediaAttachment, Message, Organization, OrganizationMembership, PushSubscriptionRecord, QuickReply, Sticker, StickerPack, TransferAuditRecord, TransferRequest, User, UserPreferences, UserStickerState, VapidKeyPair } from '../types.js';
 import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, type PreferencesPatch } from '../interactionPreferences.js';
 
 export class CoreStore {
@@ -449,6 +449,44 @@ export class CoreStore {
     pref.updatedAt = new Date().toISOString();
     this.persist();
     return this.getUserPreferences(userId);
+  }
+
+  // --- Web Push Subscriptions & VAPID Keys ---
+  getVapidKeys(): VapidKeyPair | null {
+    return this.state.vapidKeys ?? null;
+  }
+
+  setVapidKeys(keys: VapidKeyPair) {
+    this.state.vapidKeys = keys;
+    this.persist();
+  }
+
+  getPushSubscriptionsForUser(userId: string): PushSubscriptionRecord[] {
+    return (this.state.pushSubscriptions ?? []).filter((s) => s.userId === userId);
+  }
+
+  upsertPushSubscription(record: PushSubscriptionRecord): PushSubscriptionRecord {
+    const list = (this.state.pushSubscriptions ??= []);
+    const idx = list.findIndex((s) => s.endpoint === record.endpoint);
+    if (idx !== -1) {
+      list[idx] = { ...list[idx], ...record, updatedAt: new Date().toISOString() };
+      this.persist();
+      return list[idx];
+    }
+    list.push(record);
+    this.persist();
+    return record;
+  }
+
+  removePushSubscription(endpoint: string, userId?: string): boolean {
+    const list = this.state.pushSubscriptions ?? [];
+    const before = list.length;
+    this.state.pushSubscriptions = list.filter(
+      (s) => !(s.endpoint === endpoint && (!userId || s.userId === userId))
+    );
+    const removed = this.state.pushSubscriptions.length !== before;
+    if (removed) this.persist();
+    return removed;
   }
 
   // --- Webhook Deduplication ---

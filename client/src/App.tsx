@@ -3,6 +3,8 @@ import {
   Archive,
   ArrowLeft,
   ArrowRightLeft,
+  Bell,
+  BellOff,
   BookOpen,
   Check,
   CheckCircle2,
@@ -52,6 +54,13 @@ import { MessageReactionAction, ReactionChips } from './components/MessageReacti
 import { useWorkspaceLayout } from './components/workspaceLayout';
 import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, isReactionEmoji, type PreferencesPatch } from '../../server/src/interactionPreferences';
 import { formatDurationShort, formatFileSize, validateAttachmentFile } from './utils/mediaValidation';
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  getActivePushState,
+  syncExistingPushSubscription,
+  type PushSupportState,
+} from './utils/pushNotifications';
 import type {
   Broadcast,
   Conversation,
@@ -131,6 +140,15 @@ export function App() {
   const [needsAuth, setNeedsAuth] = useState(false);
   const [bootError, setBootError] = useState('');
   const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppStatus | null>(null);
+  const [pushState, setPushState] = useState<PushSupportState>('unsupported');
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushBannerDismissed, setPushBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('nexus_2_push_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // Theme
   const [theme, setTheme] = useState<ThemePreference>(() => {
@@ -470,6 +488,7 @@ export function App() {
   );
 
   const handleLogout = useCallback(() => {
+    void disablePushNotifications();
     setStoredToken(null);
     setModal(null);
     setOpenPop(null);
@@ -481,6 +500,70 @@ export function App() {
     setMessages([]);
     setNeedsAuth(true);
   }, []);
+
+  const handleTogglePush = useCallback(async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      if (pushState === 'enabled') {
+        const next = await disablePushNotifications();
+        setPushState(next);
+        pushToast('Уведомления на этом устройстве отключены.', 'info');
+      } else {
+        const res = await enablePushNotifications();
+        setPushState(res.state);
+        if (res.state === 'enabled') {
+          pushToast('Уведомления NEXUS включены — сообщения придут даже на экран блокировки.', 'success');
+        } else if (res.error) {
+          pushToast(res.error, 'amber');
+        }
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }, [pushBusy, pushState, pushToast]);
+
+  // Sync Web Push subscription state & listen for notification clicks from Service Worker
+  useEffect(() => {
+    if (!authReady || !user || demoUsers.length > 0) return;
+    let cancelled = false;
+    void (async () => {
+      const state = await getActivePushState();
+      if (!cancelled) setPushState(state);
+      if (state === 'enabled') {
+        await syncExistingPushSubscription();
+      }
+    })();
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; conversationId?: string } | undefined;
+      if (data?.type === 'NEXUS_OPEN_CONV' && data.conversationId) {
+        setSection('dialogs');
+        setActiveConvId(data.conversationId);
+        setMobileOpen(true);
+      }
+    };
+    navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
+    return () => {
+      cancelled = true;
+      navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
+    };
+  }, [authReady, user, demoUsers.length]);
+
+  // Open specific conversation when launched from a push notification URL (`/?conv=...`)
+  useEffect(() => {
+    if (!conversations.length) return;
+    const params = new URLSearchParams(window.location.search);
+    const targetConv = params.get('conv');
+    if (targetConv && conversations.some((c) => c.id === targetConv)) {
+      setSection('dialogs');
+      setActiveConvId(targetConv);
+      setMobileOpen(true);
+      params.delete('conv');
+      const cleanUrl = params.toString() ? `${window.location.pathname}?${params.toString()}` : window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+  }, [conversations]);
 
   useEffect(() => {
     void bootstrapSession();
@@ -1276,7 +1359,14 @@ export function App() {
               </div>
 
               {/* P0: Compact 3-dot settings menu replacing standalone theme toggle */}
-              <SettingsMenu theme={theme} onChangeTheme={handleChangeTheme} onOpenHelp={openHelpPage} onOpenInteraction={setSettings} />
+              <SettingsMenu
+                theme={theme}
+                onChangeTheme={handleChangeTheme}
+                onOpenHelp={openHelpPage}
+                onOpenInteraction={setSettings}
+                pushState={demoUsers.length === 0 ? pushState : undefined}
+                onTogglePush={demoUsers.length === 0 ? () => void handleTogglePush() : undefined}
+              />
             </div>
           </div>
 
@@ -1323,6 +1413,43 @@ export function App() {
 
           {section === 'dialogs' && (
             <>
+              {demoUsers.length === 0 && !pushBannerDismissed && (pushState === 'prompt' || pushState === 'ios_needs_pwa') && (
+                <div className="nx-push-banner" role="region" aria-label="Уведомления о сообщениях">
+                  <Bell size={15} style={{ flex: 'none', color: 'var(--signal-amber)' }} />
+                  <div className="nx-push-banner-text">
+                    {pushState === 'ios_needs_pwa'
+                      ? 'Для уведомлений на iPhone: «Поделиться» → «На экран Домой»'
+                      : 'Включите уведомления, чтобы видеть сообщения на экране блокировки'}
+                  </div>
+                  {pushState === 'prompt' && (
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-primary nx-btn-sm"
+                      disabled={pushBusy}
+                      onClick={() => void handleTogglePush()}
+                    >
+                      {pushBusy ? '...' : 'Включить'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="nx-btn nx-btn-ghost nx-btn-icon"
+                    style={{ width: 26, height: 26, flex: 'none' }}
+                    aria-label="Скрыть предложение уведомлений"
+                    onClick={() => {
+                      setPushBannerDismissed(true);
+                      try {
+                        localStorage.setItem('nexus_2_push_banner_dismissed', '1');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+
               <div className="nx-search-box">
                 <Search size={14} className="nx-search-icon" />
                 <input
@@ -2801,6 +2928,71 @@ export function App() {
                     </div>
                   </div>
                 </div>
+                {pushState !== 'unsupported' && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-soft)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      {pushState === 'enabled' ? (
+                        <Bell size={16} style={{ color: 'var(--signal-green)', flex: 'none' }} />
+                      ) : (
+                        <BellOff size={16} style={{ color: 'var(--ink-muted)', flex: 'none' }} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>Push-уведомления</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                          {pushState === 'enabled'
+                            ? 'Включены (шторка и экран блокировки)'
+                            : pushState === 'denied'
+                              ? 'Заблокированы в настройках браузера'
+                              : pushState === 'ios_needs_pwa'
+                                ? 'Добавьте сайт на экран «Домой» на iOS'
+                                : 'Выключены на этом устройстве'}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                      {pushState === 'enabled' && (
+                        <button
+                          type="button"
+                          className="nx-btn nx-btn-sm"
+                          onClick={async () => {
+                            try {
+                              const r = await api.sendTestPush();
+                              pushToast(
+                                r.delivered > 0
+                                  ? 'Тестовое уведомление отправлено!'
+                                  : 'Сверните вкладку или проверьте разрешение браузера.',
+                                r.delivered > 0 ? 'success' : 'amber'
+                              );
+                            } catch {
+                              pushToast('Не удалось отправить тестовое уведомление.', 'error');
+                            }
+                          }}
+                        >
+                          Тест
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`nx-btn nx-btn-sm ${pushState === 'enabled' ? '' : 'nx-btn-primary'}`}
+                        disabled={pushBusy || pushState === 'denied' || pushState === 'ios_needs_pwa'}
+                        onClick={() => void handleTogglePush()}
+                      >
+                        {pushBusy ? '...' : pushState === 'enabled' ? 'Выкл' : 'Включить'}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="nx-modal-footer">
                   <button type="button" className="nx-btn" onClick={() => setModal(null)}>
                     Закрыть
