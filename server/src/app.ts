@@ -25,6 +25,7 @@ import {
 } from './storage/mediaStorage.js';
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
 import { WebPushService } from './push/webPushService.js';
+import { verifyGoogleIdToken, type VerifiedGoogleIdentity } from './auth/googleAuth.js';
 import type { BroadcastRecipient, Conversation, MediaAttachment, Message, Sticker } from './types.js';
 import { isReactionEmoji, parsePreferencesPatch } from './interactionPreferences.js';
 
@@ -70,11 +71,13 @@ export function createNexusApp(deps: {
   hub: RealtimeHub;
   storage: MediaStorageAdapter;
   whatsapp?: WhatsAppBusinessClient;
+  verifyGoogleToken?: (idToken: string, expectedClientId: string) => Promise<VerifiedGoogleIdentity>;
 }): NexusAppContext {
   const { store, hub, storage } = deps;
   const whatsapp = deps.whatsapp ?? new WhatsAppBusinessClient();
   const webPush = new WebPushService(store);
   const transfers = new TransferService(store, hub);
+  const googleVerifier = deps.verifyGoogleToken ?? verifyGoogleIdToken;
   const app = express();
 
   const corsOrigins = (process.env.CORS_ORIGIN || 'http://127.0.0.1:5174,http://localhost:5174')
@@ -210,6 +213,140 @@ export function createNexusApp(deps: {
   // ===========================================================================
   // 2. Authentication & Public User Discovery
   // ===========================================================================
+  const getGoogleClientId = () => (process.env.GOOGLE_CLIENT_ID || '').trim();
+
+  const generateUniqueUsername = (email: string): string => {
+    const rawPrefix = (email.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+    let base = rawPrefix.slice(0, 18);
+    if (base.length < 3) base = `user_${base || 'nx'}`;
+    if (!store.getUserByUsername(base)) return base;
+    for (let i = 0; i < 20; i++) {
+      const candidate = `${base.slice(0, 18)}_${Math.floor(100 + Math.random() * 8999)}`;
+      if (!store.getUserByUsername(candidate)) return candidate;
+    }
+    return `user_${crypto.randomBytes(3).toString('hex')}`;
+  };
+
+  app.get('/api/auth/providers', (_req, res) => {
+    const clientId = getGoogleClientId();
+    res.json({
+      google: {
+        enabled: Boolean(clientId),
+        clientId: clientId || null,
+      },
+    });
+  });
+
+  app.post('/api/auth/google', async (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
+    const clientId = getGoogleClientId();
+    if (!clientId) {
+      res.status(503).json({ error: 'Вход через Google не настроен на сервере (не задан GOOGLE_CLIENT_ID).' });
+      return;
+    }
+    const credential = typeof req.body?.credential === 'string' ? req.body.credential.trim() : '';
+    if (!credential) {
+      res.status(400).json({ error: 'Не передан токен Google.' });
+      return;
+    }
+
+    let identity: VerifiedGoogleIdentity;
+    try {
+      identity = await googleVerifier(credential, clientId);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Не удалось проверить вход через Google.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let user = store.getUserByGoogleSub(identity.sub) || store.getUserByEmail(identity.email);
+    let isNewUser = false;
+
+    if (user) {
+      store.updateUser(user.id, {
+        googleSub: identity.sub,
+        ...(identity.picture ? { avatarUrl: identity.picture } : {}),
+        lastSeenAt: nowIso,
+      });
+      user = store.getUserById(user.id)!;
+    } else {
+      isNewUser = true;
+      const isFirstUser = store.getUsers().length === 0;
+      const username = generateUniqueUsername(identity.email);
+      user = {
+        id: `u_${crypto.randomUUID().slice(0, 10)}`,
+        email: identity.email,
+        username,
+        name: identity.name,
+        bio: '',
+        googleSub: identity.sub,
+        avatarUrl: identity.picture,
+        passwordHash: hashPassword(crypto.randomBytes(32).toString('hex')),
+        globalRole: (isFirstUser ? 'admin' : 'employee') as 'admin' | 'employee',
+        avatarInitials: makeInitials(identity.name),
+        lastSeenAt: nowIso,
+        createdAt: nowIso,
+      };
+      store.addUser(user);
+    }
+
+    const defaultOrg = store.getOrganizationById('org_nexus') || store.getAllOrganizations(false)[0];
+    if (defaultOrg && !store.getMembership(defaultOrg.id, user.id)) {
+      store.addMembership({
+        id: `mem_${crypto.randomUUID().slice(0, 10)}`,
+        organizationId: defaultOrg.id,
+        userId: user.id,
+        role: user.globalRole === 'admin' ? 'admin' : 'employee',
+        createdAt: nowIso,
+      });
+    }
+
+    await store.flush();
+
+    const token = signToken(user);
+    const prefs = store.getUserPreferences(user.id);
+    res.status(isNewUser ? 201 : 200).json({
+      token,
+      user: sanitizeUser(user as unknown as Record<string, unknown>),
+      preferences: prefs,
+      whatsapp: whatsapp.getStatus(),
+      isNewUser,
+    });
+  });
+
+  app.patch('/api/auth/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      name: z.string().trim().min(2, 'Имя минимум 2 символа.').max(60).optional(),
+      username: z
+        .string()
+        .trim()
+        .transform((v) => v.replace(/^@/, '').toLowerCase())
+        .refine((v) => /^[a-z0-9_]{3,24}$/.test(v), 'Юзернейм: от 3 до 24 символов (латиница, цифры, _).')
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Некорректные данные профиля.' });
+      return;
+    }
+
+    const me = req.user!;
+    if (parsed.data.username && parsed.data.username !== me.username?.toLowerCase()) {
+      const taken = store.getUserByUsername(parsed.data.username);
+      if (taken && taken.id !== me.id) {
+        res.status(409).json({ error: `Юзернейм @${parsed.data.username} уже занят.` });
+        return;
+      }
+    }
+
+    const updated = store.updateUser(me.id, {
+      ...(parsed.data.name ? { name: parsed.data.name, avatarInitials: makeInitials(parsed.data.name) } : {}),
+      ...(parsed.data.username ? { username: parsed.data.username } : {}),
+    });
+    await store.flush();
+    res.json({ user: sanitizeUser((updated || me) as unknown as Record<string, unknown>) });
+  });
+
   app.get('/api/auth/demo-users', (_req, res) => {
     if (process.env.NODE_ENV === 'production') { res.status(404).json({ error: 'Demo login disabled' }); return; }
     res.json({

@@ -1,9 +1,68 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { LogIn, UserPlus } from 'lucide-react';
 import { api, setStoredToken } from '../api/client';
 
 interface AuthScreenProps {
   onAuthenticated: () => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: {
+          initialize: (config: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+            auto_select?: boolean;
+            ux_mode?: 'popup' | 'redirect';
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: {
+              type?: 'standard' | 'icon';
+              theme?: 'outline' | 'filled_blue' | 'filled_black';
+              size?: 'large' | 'medium' | 'small';
+              text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+              shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+              width?: number;
+              locale?: string;
+            }
+          ) => void;
+        };
+      };
+    };
+  }
+}
+
+let gisScriptPromise: Promise<void> | null = null;
+
+function loadGoogleIdentityScript(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (gisScriptPromise) return gisScriptPromise;
+
+  gisScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-nexus-gis="1"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Не удалось загрузить Google Sign-In.')), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.nexusGis = '1';
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisScriptPromise = null;
+      reject(new Error('Не удалось загрузить Google Sign-In.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisScriptPromise;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
@@ -15,6 +74,78 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const googleBtnRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getAuthProviders()
+      .then((res) => {
+        if (!cancelled && res.google?.enabled && res.google.clientId) {
+          setGoogleClientId(res.google.clientId);
+        }
+      })
+      .catch(() => {
+        // Google OAuth is optional
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!googleClientId) return;
+    let cancelled = false;
+
+    void loadGoogleIdentityScript()
+      .then(() => {
+        if (cancelled || !googleBtnRef.current || !window.google?.accounts?.id) return;
+        const container = googleBtnRef.current;
+        container.innerHTML = '';
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const btnWidth = Math.min(374, Math.max(240, Math.round(container.clientWidth || 340)));
+
+        window.google.accounts.id.initialize({
+          client_id: googleClientId,
+          ux_mode: 'popup',
+          callback: (resp) => {
+            if (!resp.credential) return;
+            setError('');
+            setBusy(true);
+            void api
+              .loginWithGoogle(resp.credential)
+              .then(async (authRes) => {
+                setStoredToken(authRes.token);
+                await onAuthenticated();
+              })
+              .catch((err) => {
+                setError(err instanceof Error ? err.message : 'Не удалось войти через Google.');
+              })
+              .finally(() => {
+                setBusy(false);
+              });
+          },
+        });
+
+        window.google.accounts.id.renderButton(container, {
+          type: 'standard',
+          theme: isDark ? 'filled_black' : 'outline',
+          size: 'large',
+          text: 'continue_with',
+          shape: 'rectangular',
+          width: btnWidth,
+          locale: 'ru',
+        });
+      })
+      .catch(() => {
+        // Keep email/password form working even if Google script is blocked
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [googleClientId, onAuthenticated]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,6 +192,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             </div>
           </div>
         </div>
+
+        {googleClientId && (
+          <>
+            <div className="nx-google-btn-wrap" ref={googleBtnRef} aria-label="Войти через Google" />
+            <div className="nx-auth-divider">
+              <span>или по почте и паролю</span>
+            </div>
+          </>
+        )}
 
         <div className="nx-auth-tabs" role="tablist" aria-label="Авторизация">
           <button
@@ -110,7 +250,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 required
-                autoFocus
+                autoFocus={!googleClientId}
               />
             </div>
           ) : (

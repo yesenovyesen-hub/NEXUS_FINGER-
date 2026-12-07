@@ -2928,6 +2928,13 @@ export function App() {
                     </div>
                   </div>
                 </div>
+                <AccountProfileEditor
+                  user={user}
+                  onUpdated={(nextUser) => {
+                    setUser(nextUser);
+                    pushToast('Профиль обновлён.', 'success');
+                  }}
+                />
                 {pushState !== 'unsupported' && (
                   <div
                     style={{
@@ -3255,6 +3262,71 @@ function ForwardModal({
         </div>
       </div>
     </div>
+  );
+}
+
+function AccountProfileEditor({ user, onUpdated }: { user: User; onUpdated: (user: User) => void }) {
+  const [name, setName] = useState(user.name);
+  const [username, setUsername] = useState(user.username || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const dirty =
+    name.trim() !== user.name ||
+    username.trim().replace(/^@/, '').toLowerCase() !== (user.username || '').toLowerCase();
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dirty) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.updateProfile({
+        name: name.trim(),
+        username: username.trim().replace(/^@/, '').toLowerCase(),
+      });
+      onUpdated(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось обновить профиль.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {error && <div className="nx-alert nx-alert-red">{error}</div>}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        <div className="nx-field">
+          <label>Имя</label>
+          <input
+            className="nx-input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            minLength={2}
+            maxLength={60}
+            required
+          />
+        </div>
+        <div className="nx-field">
+          <label>@username</label>
+          <input
+            className="nx-input"
+            value={username}
+            onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_@]/g, ''))}
+            minLength={3}
+            maxLength={25}
+            placeholder="alex_2026"
+            required
+          />
+        </div>
+      </div>
+      {dirty && (
+        <button type="submit" className="nx-btn nx-btn-primary nx-btn-sm" disabled={busy}>
+          {busy ? 'Сохранение...' : 'Сохранить имя и @username'}
+        </button>
+      )}
+    </form>
   );
 }
 

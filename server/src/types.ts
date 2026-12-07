@@ -12,6 +12,8 @@ export interface User {
   username?: string;
   name: string;
   bio?: string;
+  googleSub?: string | null;
+  avatarUrl?: string | null;
   passwordHash: string;
   globalRole: Role;
   avatarInitials: string;

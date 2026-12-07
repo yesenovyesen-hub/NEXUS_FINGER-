@@ -92,6 +92,27 @@ export const api = {
 
   getDemoUsers: () => apiRequest<{ users: User[] }>('/api/auth/demo-users'),
 
+  getAuthProviders: () =>
+    apiRequest<{ google: { enabled: boolean; clientId: string | null } }>('/api/auth/providers'),
+
+  loginWithGoogle: (credential: string) =>
+    apiRequest<{
+      token: string;
+      user: User;
+      preferences: Preferences;
+      whatsapp: WhatsAppStatus;
+      isNewUser: boolean;
+    }>('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    }),
+
+  updateProfile: (body: { name?: string; username?: string }) =>
+    apiRequest<{ user: User }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
   register: (body: { name: string; username: string; email: string; password: string }) =>
     apiRequest<{
       token: string;

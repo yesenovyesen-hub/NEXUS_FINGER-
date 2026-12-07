@@ -24,6 +24,11 @@ export class CoreStore {
     return this.state.users.find((u) => u.username?.toLowerCase() === clean);
   }
 
+  getUserByGoogleSub(googleSub: string): User | undefined {
+    if (!googleSub) return undefined;
+    return this.state.users.find((u) => u.googleSub === googleSub);
+  }
+
   addUser(user: User) {
     this.state.users.push(user);
     this.persist();
