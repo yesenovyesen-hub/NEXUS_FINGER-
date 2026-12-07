@@ -1684,6 +1684,53 @@ textarea:focus-visible {
   gap: 16px;
 }
 
+.nx-bc-crumb {
+  font-size: 12px;
+  color: var(--ink-muted);
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-bc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nx-bc-title-block {
+  min-width: 0;
+}
+
+.nx-bc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nx-bc-org-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nx-bc-org-select {
+  width: auto;
+  min-width: 210px;
+}
+
+.nx-bc-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .nx-bc-grid {
   display: grid;
   grid-template-columns: 1.1fr 0.9fr;
@@ -1699,6 +1746,7 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .nx-bc-recipients {
@@ -1937,13 +1985,20 @@ textarea:focus-visible {
   }
 
   .nx-shell {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     width: 100%;
     max-width: 100%;
     height: var(--nx-vvh, 100dvh);
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: 0;
     padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  }
+
+  .nx-shell .nx-sidebar,
+  .nx-shell .nx-main {
+    flex: 1;
+    min-height: 0;
   }
 
   .nx-shell .nx-main {
@@ -1956,6 +2011,10 @@ textarea:focus-visible {
 
   .nx-shell.mobile-open .nx-main {
     display: flex;
+  }
+
+  .nx-shell.mobile-in-chat .nx-mobile-tabbar {
+    display: none;
   }
 
   .nx-sidebar {
@@ -2143,15 +2202,67 @@ textarea:focus-visible {
   }
 
   .nx-bc-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 
   .nx-broadcast-page {
-    padding: 14px 12px max(20px, env(safe-area-inset-bottom, 0px));
+    padding: 12px 12px 20px;
+    gap: 12px;
+  }
+
+  .nx-bc-header {
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .nx-bc-org-row {
+    width: 100%;
+  }
+
+  .nx-bc-org-select {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+  }
+
+  .nx-bc-sim-alert {
+    padding: 8px 10px;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .nx-bc-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nx-bc-filters::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nx-bc-filters .nx-btn {
+    flex: none;
+    height: 34px;
+    padding: 0 11px;
+  }
+
+  .nx-bc-recipients {
+    max-height: none;
+    overflow-y: visible;
   }
 
   .nx-bc-recipient-row {
     min-height: 46px;
+  }
+
+  .nx-bc-submit {
+    width: 100%;
+    height: 42px;
   }
 
   .nx-msg-actions {

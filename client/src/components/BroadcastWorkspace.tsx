@@ -115,10 +115,10 @@ export const BroadcastWorkspace: React.FC<BroadcastWorkspaceProps> = ({
 
   return (
     <div className="nx-broadcast-page">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Megaphone size={18} />
+      <div className="nx-bc-header">
+        <div className="nx-bc-title-block">
+          <div className="nx-bc-title-row">
+            <Megaphone size={18} style={{ flex: 'none' }} />
             <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Рассылки</h2>
             <span className={`nx-chip ${isSimulated ? 'amber' : 'green'}`}>
               {isSimulated ? 'Локальный режим (симуляция)' : 'WhatsApp Cloud API (Live)'}
@@ -129,11 +129,10 @@ export const BroadcastWorkspace: React.FC<BroadcastWorkspaceProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Организация:</span>
+        <div className="nx-bc-org-row">
+          <span style={{ fontSize: 12, color: 'var(--ink-muted)', flex: 'none' }}>Организация:</span>
           <select
-            className="nx-input"
-            style={{ width: 'auto', minWidth: 190 }}
+            className="nx-input nx-bc-org-select"
             value={activeOrgId}
             onChange={(e) => {
               onSelectOrg(e.target.value);
@@ -150,11 +149,11 @@ export const BroadcastWorkspace: React.FC<BroadcastWorkspaceProps> = ({
       </div>
 
       {isSimulated && (
-        <div className="nx-alert nx-alert-amber">
-          <ShieldAlert size={16} style={{ flex: 'none', marginTop: 1 }} />
+        <div className="nx-alert nx-alert-amber nx-bc-sim-alert">
+          <ShieldAlert size={15} style={{ flex: 'none', marginTop: 1 }} />
           <span>
-            <b>Режим локальной разработки:</b> ключи официального WhatsApp Business Platform не заданы. Рассылки
-            фиксируются в локальной БД со статусом <code>local_simulated</code> и не отправляются реальным абонентам.
+            <b>Локальный режим:</b> ключи WhatsApp Business Platform не заданы — рассылки сохраняются локально (
+            <code>local_simulated</code>) без отправки реальным абонентам.
           </span>
         </div>
       )}
@@ -181,7 +180,7 @@ export const BroadcastWorkspace: React.FC<BroadcastWorkspaceProps> = ({
             />
           </div>
 
-          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          <div className="nx-bc-filters">
             {(
               [
                 ['all', 'Все'],
@@ -326,7 +325,7 @@ export const BroadcastWorkspace: React.FC<BroadcastWorkspaceProps> = ({
             </span>
           </label>
 
-          <button type="button" className="nx-btn nx-btn-primary" onClick={openConfirm} disabled={!selectedIds.length || !text.trim()}>
+          <button type="button" className="nx-btn nx-btn-primary nx-bc-submit" onClick={openConfirm} disabled={!selectedIds.length || !text.trim()}>
             <Send size={14} />
             <span>Перейти к подтверждению ({selectedIds.length})</span>
           </button>

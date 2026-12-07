@@ -1047,8 +1047,10 @@ export function App() {
     target instanceof Element && !target.closest('button, a, input, select, textarea, audio, video, img, .nx-video-card, [contenteditable], [data-no-double-reaction]') &&
     !window.getSelection()?.toString();
 
+  const isMobileInChat = mobileOpen && section === 'dialogs' && Boolean(activeConv);
+
   return (
-    <div ref={layout.shell} className={`nx-shell ${mobileOpen ? 'mobile-open' : ''}`}
+    <div ref={layout.shell} className={`nx-shell ${mobileOpen ? 'mobile-open' : ''} ${isMobileInChat ? 'mobile-in-chat' : ''}`}
       data-inspector-open={inspectorVisible} data-animation={interfacePrefs.animation} data-interaction-mode={interfacePrefs.mode}>
       {/* =====================================================================
           LEFT SIDEBAR — Swiss Terminal Navigation & Conversation Queue
@@ -1287,61 +1289,6 @@ export function App() {
             <UserCheck size={14} style={{ color: 'var(--ink-muted)', flex: 'none' }} />
           </button>
         </div>
-
-        {/* Mobile Bottom Tab Bar (thumb-zone navigation, hidden on desktop >= 821px) */}
-        <nav className="nx-mobile-tabbar" aria-label="Мобильная навигация" data-testid="mobile-bottom-nav">
-          <button
-            type="button"
-            className={`nx-mobile-tabbar-btn ${section === 'dialogs' ? 'active' : ''}`}
-            aria-current={section === 'dialogs' ? 'page' : undefined}
-            onClick={() => {
-              setSection('dialogs');
-              setMobileOpen(false);
-            }}
-          >
-            <span className="nx-mobile-tabbar-icon">
-              <MessageSquare size={19} />
-              {summaryCounts.needCount > 0 && (
-                <span className="nx-mobile-tabbar-badge mono">{summaryCounts.needCount}</span>
-              )}
-            </span>
-            <span>Диалоги</span>
-          </button>
-          <button
-            type="button"
-            className={`nx-mobile-tabbar-btn ${section === 'broadcasts' ? 'active' : ''}`}
-            aria-current={section === 'broadcasts' ? 'page' : undefined}
-            onClick={() => {
-              setSection('broadcasts');
-              setMobileOpen(true);
-            }}
-          >
-            <span className="nx-mobile-tabbar-icon">
-              <Megaphone size={19} />
-            </span>
-            <span>Рассылки</span>
-          </button>
-          <button
-            type="button"
-            className="nx-mobile-tabbar-btn"
-            onClick={openHelpPage}
-          >
-            <span className="nx-mobile-tabbar-icon">
-              <BookOpen size={19} />
-            </span>
-            <span>Справки</span>
-          </button>
-          <button
-            type="button"
-            className="nx-mobile-tabbar-btn"
-            onClick={() => setModal({ type: 'switch_user' })}
-          >
-            <span className="nx-mobile-tabbar-icon">
-              <span className="nx-mobile-tabbar-avatar mono">{user.avatarInitials}</span>
-            </span>
-            <span>{user.name}</span>
-          </button>
-        </nav>
         {interfacePrefs.resize && <div className="nx-panel-divider nx-panel-divider-left" {...layout.divider('sidebar')} />}
       </aside>
 
@@ -1381,7 +1328,7 @@ export function App() {
               >
                 <ArrowLeft size={17} />
               </button>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+              <span className="mono nx-bc-crumb">
                 NEXUS // {activeOrg?.name} // РАССЫЛКИ
               </span>
             </div>
@@ -2145,6 +2092,61 @@ export function App() {
         {activeConv && section === 'dialogs' && gestureEnabled && !inspectorVisible &&
           <div className="nx-inspector-gesture nx-inspector-gesture-open" aria-hidden="true" {...layout.gesture} />}
       </main>
+
+      {/* Mobile Bottom Tab Bar (visible on mobile list & broadcasts, hidden inside open chat and on desktop >= 821px) */}
+      <nav className="nx-mobile-tabbar" aria-label="Мобильная навигация" data-testid="mobile-bottom-nav">
+        <button
+          type="button"
+          className={`nx-mobile-tabbar-btn ${section === 'dialogs' ? 'active' : ''}`}
+          aria-current={section === 'dialogs' ? 'page' : undefined}
+          onClick={() => {
+            setSection('dialogs');
+            setMobileOpen(false);
+          }}
+        >
+          <span className="nx-mobile-tabbar-icon">
+            <MessageSquare size={19} />
+            {summaryCounts.needCount > 0 && (
+              <span className="nx-mobile-tabbar-badge mono">{summaryCounts.needCount}</span>
+            )}
+          </span>
+          <span>Диалоги</span>
+        </button>
+        <button
+          type="button"
+          className={`nx-mobile-tabbar-btn ${section === 'broadcasts' ? 'active' : ''}`}
+          aria-current={section === 'broadcasts' ? 'page' : undefined}
+          onClick={() => {
+            setSection('broadcasts');
+            setMobileOpen(true);
+          }}
+        >
+          <span className="nx-mobile-tabbar-icon">
+            <Megaphone size={19} />
+          </span>
+          <span>Рассылки</span>
+        </button>
+        <button
+          type="button"
+          className="nx-mobile-tabbar-btn"
+          onClick={openHelpPage}
+        >
+          <span className="nx-mobile-tabbar-icon">
+            <BookOpen size={19} />
+          </span>
+          <span>Справки</span>
+        </button>
+        <button
+          type="button"
+          className="nx-mobile-tabbar-btn"
+          onClick={() => setModal({ type: 'switch_user' })}
+        >
+          <span className="nx-mobile-tabbar-icon">
+            <span className="nx-mobile-tabbar-avatar mono">{user.avatarInitials}</span>
+          </span>
+          <span>{user.name}</span>
+        </button>
+      </nav>
 
       {activeConv && section === 'dialogs' && (
         <aside id="nx-contact-inspector" className="nx-contact-inspector" aria-label="Панель контакта" inert={!inspectorVisible}>
