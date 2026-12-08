@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, CheckCheck } from 'lucide-react';
+import { Check, CheckCheck, Clock } from 'lucide-react';
 import type { Message } from '../types';
 
 export interface MessageStatusChecksProps {
@@ -11,6 +11,20 @@ export const MessageStatusChecks: React.FC<MessageStatusChecksProps> = ({ status
   if (!status || status === 'failed') return null;
 
   const size = placement === 'list' ? 15 : 14;
+
+  if (status === 'queued') {
+    return (
+      <span
+        className={`nx-read-check nx-read-check--${placement} is-queued`}
+        role="img"
+        aria-label="Отправка"
+        title="Отправка..."
+        data-status="queued"
+      >
+        <Clock size={size - 2} strokeWidth={2.2} aria-hidden="true" />
+      </span>
+    );
+  }
 
   if (status === 'read') {
     return (

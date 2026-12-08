@@ -126,6 +126,24 @@ function getSenderToneIndex(key: string): number {
   return hash % 6;
 }
 
+function formatMessagePreviewText(msg: Message): string {
+  if (msg.deletedAt) return 'Сообщение удалено';
+  if (msg.videoNote) return 'Видеокружок';
+  if (msg.voice) return 'Голосовое сообщение';
+  if (msg.stickerUrl) return 'Стикер';
+  if (msg.attachment?.kind === 'video') return 'Видео';
+  if (msg.attachment?.kind === 'image') return 'Фото';
+  if (msg.attachment?.kind === 'document') {
+    if (/^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(msg.attachment.fileName)) return 'Видеокружок';
+    return `Файл: ${msg.attachment.fileName}`;
+  }
+  return msg.text;
+}
+
+function nowLocalTimeLabel(): string {
+  return new Date().toTimeString().slice(0, 5);
+}
+
 function applyThemeToDom(pref: ThemePreference) {
   const root = document.documentElement;
   if (pref === 'system') {
@@ -219,6 +237,10 @@ export function App() {
   const activeMessageRequest = useRef(0);
   const activeConvRef = useRef(activeConvId);
   activeConvRef.current = activeConvId;
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingTempIdsRef = useRef(new Set<string>());
 
   // Composer State
   const [draft, setDraft] = useState('');
@@ -761,19 +783,179 @@ export function App() {
         void loadOrganizations();
         return;
       }
-      if (ev.organizationId && ev.organizationId === activeOrgId) {
-        void loadOrgWorkspace(activeOrgId);
-        void loadOrganizations(activeOrgId);
-      }
+
       const payload = ev.payload as {
         conversationId?: string;
+        messageId?: string;
+        senderUserId?: string;
+        reason?: string;
+        readByUserId?: string;
+        message?: Message;
         conversation?: Conversation;
         transfer?: TransferRequest;
       };
       const targetConvId = payload?.conversationId || payload?.conversation?.id || payload?.transfer?.conversationId;
-      if (targetConvId && targetConvId === activeConvId) {
-        const shouldMarkRead = ev.type === 'message:new' && document.visibilityState !== 'hidden';
-        void loadConversationMessages(activeConvId, shouldMarkRead);
+      const currentActiveConvId = activeConvRef.current;
+
+      // Fast path #1: Real-time incoming / own message without HTTP refetch storm
+      if (ev.type === 'message:new' && targetConvId && payload?.message) {
+        const incomingRaw = payload.message;
+        const knownConv = conversationsRef.current.find((c) => c.id === targetConvId);
+        const isGroupConv = Boolean(knownConv?.isGroup || knownConv?.channelType === 'group' || payload.conversation?.isGroup);
+        const isPeerOrGroup = Boolean(knownConv?.channelType === 'direct' || isGroupConv || payload.conversation?.channelType === 'direct');
+        const isOwn = payload.senderUserId === user.id || incomingRaw.senderUserId === user.id;
+        const normalizedMsg: Message =
+          incomingRaw.direction === 'sys'
+            ? incomingRaw
+            : {
+                ...incomingRaw,
+                direction: isPeerOrGroup ? (isOwn ? 'out' : 'in') : incomingRaw.direction,
+              };
+
+        const basePreview = formatMessagePreviewText(normalizedMsg);
+        const listPreview =
+          isGroupConv && !isOwn && normalizedMsg.senderName && !normalizedMsg.deletedAt
+            ? `${normalizedMsg.senderName}: ${basePreview}`
+            : basePreview;
+        const isOpenAndVisible = targetConvId === currentActiveConvId && document.visibilityState !== 'hidden';
+
+        if (isOwn) {
+          // Own message: NEVER trigger loadOrgWorkspace / loadOrganizations / loadConversationMessages
+          if (targetConvId === currentActiveConvId) {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === normalizedMsg.id)) {
+                return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
+              }
+              // If an optimistic temp message is in flight in this tab, HTTP response will reconcile it cleanly
+              if (pendingTempIdsRef.current.size > 0) return prev;
+              return [...prev, normalizedMsg];
+            });
+          }
+          if (knownConv) {
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === targetConvId
+                  ? {
+                      ...c,
+                      lastMessagePreview: listPreview,
+                      lastMessageDirection: normalizedMsg.direction === 'sys' ? c.lastMessageDirection : 'out',
+                      lastMessageDeliveryStatus: normalizedMsg.deliveryStatus ?? c.lastMessageDeliveryStatus,
+                      lastMessageDeleted: Boolean(normalizedMsg.deletedAt),
+                      lastActivityLabel: normalizedMsg.timeLabel || c.lastActivityLabel,
+                      updatedAt: normalizedMsg.createdAt || new Date().toISOString(),
+                    }
+                  : c
+              )
+            );
+          } else if (ev.organizationId === activeOrgId) {
+            void loadOrgWorkspace(activeOrgId);
+          }
+          return;
+        }
+
+        // Foreign message from another participant: append directly in 0ms without GET /messages!
+        if (targetConvId === currentActiveConvId) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === normalizedMsg.id)) {
+              return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
+            }
+            return [...prev, normalizedMsg];
+          });
+          if (isOpenAndVisible) {
+            void api.markConversationRead(targetConvId).catch(() => {});
+          }
+        }
+
+        if (knownConv) {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === targetConvId
+                ? {
+                    ...c,
+                    status: payload.conversation?.status ?? c.status,
+                    lastMessagePreview: listPreview,
+                    lastMessageDirection: normalizedMsg.direction === 'sys' ? c.lastMessageDirection : 'in',
+                    lastMessageDeliveryStatus: normalizedMsg.deliveryStatus ?? c.lastMessageDeliveryStatus,
+                    lastMessageDeleted: Boolean(normalizedMsg.deletedAt),
+                    lastActivityLabel: normalizedMsg.timeLabel || c.lastActivityLabel,
+                    updatedAt: normalizedMsg.createdAt || new Date().toISOString(),
+                    unreadCount: isOpenAndVisible ? 0 : (c.unreadCount || 0) + 1,
+                  }
+                : c
+            )
+          );
+        } else if (ev.organizationId === activeOrgId) {
+          void loadOrgWorkspace(activeOrgId);
+        }
+        return;
+      }
+
+      // Fast path #2: Message edited or deleted
+      if (ev.type === 'message:updated' && targetConvId && payload?.message) {
+        const updatedRaw = payload.message;
+        const knownConv = conversationsRef.current.find((c) => c.id === targetConvId);
+        const isPeerOrGroup = Boolean(knownConv?.channelType === 'direct' || knownConv?.channelType === 'group' || knownConv?.isGroup);
+        const normalizedUpdated: Message =
+          updatedRaw.direction === 'sys'
+            ? updatedRaw
+            : {
+                ...updatedRaw,
+                direction: isPeerOrGroup && updatedRaw.senderUserId ? (updatedRaw.senderUserId === user.id ? 'out' : 'in') : updatedRaw.direction,
+              };
+        if (targetConvId === currentActiveConvId) {
+          setMessages((prev) => prev.map((m) => (m.id === normalizedUpdated.id ? { ...m, ...normalizedUpdated } : m)));
+        }
+        if (knownConv) {
+          const preview = formatMessagePreviewText(normalizedUpdated);
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === targetConvId
+                ? {
+                    ...c,
+                    lastMessageDeleted: Boolean(normalizedUpdated.deletedAt),
+                    ...(normalizedUpdated.deletedAt ? { lastMessagePreview: 'Сообщение удалено' } : { lastMessagePreview: preview }),
+                  }
+                : c
+            )
+          );
+        }
+        return;
+      }
+
+      // Fast path #3: Instant read receipts (2 green checkmarks in 0ms without GET /messages)
+      if (ev.type === 'conversation:updated' && payload?.reason === 'read' && targetConvId) {
+        const readByOther = Boolean(payload.readByUserId && payload.readByUserId !== user.id);
+        if (readByOther) {
+          if (targetConvId === currentActiveConvId) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.direction === 'out' && m.deliveryStatus && m.deliveryStatus !== 'read' && m.deliveryStatus !== 'failed'
+                  ? { ...m, deliveryStatus: 'read' as const }
+                  : m
+              )
+            );
+          }
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === targetConvId && c.lastMessageDirection === 'out'
+                ? { ...c, lastMessageDeliveryStatus: 'read' as const }
+                : c
+            )
+          );
+        } else {
+          setConversations((prev) =>
+            prev.map((c) => (c.id === targetConvId ? { ...c, unreadCount: 0 } : c))
+          );
+        }
+        return;
+      }
+
+      // Fallback for structural updates (transfers, pinning, rename, archive, group settings)
+      if (ev.organizationId && ev.organizationId === activeOrgId) {
+        void loadOrgWorkspace(activeOrgId);
+      }
+      if (targetConvId && targetConvId === currentActiveConvId) {
+        void loadConversationMessages(currentActiveConvId, false);
       }
       if (ev.type === 'transfer:expired' && payload?.transfer) {
         pushToast(`Время подтверждения передачи (${payload.transfer.toUserName}) истекло. Прежний ответственный сохранён.`, 'amber');
@@ -784,7 +966,7 @@ export function App() {
     });
 
     return disconnect;
-  }, [authReady, user, activeOrgId, activeConvId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, applyReaction, pushToast]);
+  }, [authReady, user, activeOrgId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, applyReaction, pushToast]);
 
   // Mark active conversation as read when returning to a previously backgrounded tab
   useEffect(() => {
@@ -1160,21 +1342,85 @@ export function App() {
   };
 
   const handleSendVideoNote = async (file: File, durationSeconds: number) => {
-    if (!activeConv || activeConv.status === 'done' || !activeOrgId) return;
-    setUploadingMedia(true);
+    if (!activeConv || activeConv.status === 'done' || !activeOrgId || !user) return;
+    const convId = activeConv.id;
+    const orgId = activeOrgId;
+    const replySnapshot = replyToMsg;
+    const tempId = `temp_vnote_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const localBlobUrl = URL.createObjectURL(file);
+    const nowIso = new Date().toISOString();
+    const timeLabel = nowLocalTimeLabel();
+
+    const optimisticCircle: Message = {
+      id: tempId,
+      conversationId: convId,
+      organizationId: orgId,
+      direction: 'out',
+      senderUserId: user.id,
+      senderName: user.name,
+      senderAvatarUrl: user.avatarUrl ?? null,
+      senderInitials: user.avatarInitials,
+      text: '',
+      replyTo: replySnapshot
+        ? {
+            id: replySnapshot.id,
+            senderName: replySnapshot.senderName || activeConv.name,
+            text: formatMessagePreviewText(replySnapshot).slice(0, 120),
+          }
+        : null,
+      videoNote: {
+        durationSeconds: Math.max(1, Math.round(durationSeconds || 1)),
+        url: localBlobUrl,
+        mimeType: file.type || 'video/webm',
+      },
+      deliveryStatus: 'queued',
+      createdAt: nowIso,
+      timeLabel,
+    };
+
+    pendingTempIdsRef.current.add(tempId);
+    setReplyToMsg(null);
+    setMessages((prev) => [...prev, optimisticCircle]);
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === convId
+          ? {
+              ...c,
+              lastMessagePreview: 'Видеокружок',
+              lastMessageDirection: 'out' as const,
+              lastMessageDeliveryStatus: 'queued' as const,
+              lastMessageDeleted: false,
+              lastActivityLabel: timeLabel,
+              updatedAt: nowIso,
+            }
+          : c
+      )
+    );
+
     try {
-      const uploaded = await api.uploadMedia(activeOrgId, file, { durationSeconds, mediaPurpose: 'video_note' });
-      const res = await api.sendMessage(activeConv.id, {
+      const uploaded = await api.uploadMedia(orgId, file, { durationSeconds, mediaPurpose: 'video_note' });
+      const res = await api.sendMessage(convId, {
         text: '',
         attachmentId: uploaded.attachment.id,
-        replyToMessageId: replyToMsg?.id ?? null,
+        replyToMessageId: replySnapshot?.id ?? null,
         isVideoNote: true,
       });
-      setMessages((prev) => [...prev, res.message]);
-      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
-      setReplyToMsg(null);
+      setMessages((prev) => {
+        const hasReal = prev.some((m) => m.id === res.message.id);
+        if (hasReal) {
+          return prev
+            .filter((m) => m.id !== tempId)
+            .map((m) => (m.id === res.message.id ? { ...m, ...res.message } : m));
+        }
+        return prev.map((m) => (m.id === tempId ? res.message : m));
+      });
+      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, ...res.conversation } : c)));
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      pushToast(err instanceof Error ? err.message : 'Не удалось отправить видеокружок.', 'error');
     } finally {
-      setUploadingMedia(false);
+      pendingTempIdsRef.current.delete(tempId);
+      window.setTimeout(() => URL.revokeObjectURL(localBlobUrl), 2000);
     }
   };
 
@@ -1194,10 +1440,109 @@ export function App() {
   };
 
   const handleSendMessage = async () => {
-    if (!activeConv || activeConv.status === 'done' || sendingMsg) return;
+    if (!activeConv || activeConv.status === 'done' || !user) return;
     const text = draft.trim();
     if (!text && pendingAttachments.length === 0) return;
 
+    // 0ms Optimistic UI fast path for plain text messages (no input locking, sequential background delivery)
+    if (!editingMsg && pendingAttachments.length === 0) {
+      const convId = activeConv.id;
+      const convOrgId = activeConv.organizationId;
+      const convName = activeConv.name;
+      const replySnapshot = replyToMsg;
+      const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      const timeLabel = nowLocalTimeLabel();
+
+      const optimisticMsg: Message = {
+        id: tempId,
+        conversationId: convId,
+        organizationId: convOrgId,
+        direction: 'out',
+        senderUserId: user.id,
+        senderName: user.name,
+        senderAvatarUrl: user.avatarUrl ?? null,
+        senderInitials: user.avatarInitials,
+        text,
+        replyTo: replySnapshot
+          ? {
+              id: replySnapshot.id,
+              senderName: replySnapshot.senderName || convName,
+              text: formatMessagePreviewText(replySnapshot).slice(0, 120),
+            }
+          : null,
+        deliveryStatus: 'queued',
+        createdAt: nowIso,
+        timeLabel,
+      };
+
+      pendingTempIdsRef.current.add(tempId);
+
+      // Clear composer immediately & keep focus for Telegram-speed consecutive messaging
+      setDraft('');
+      setReplyToMsg(null);
+      setOpenPop(null);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.focus();
+      }
+
+      setMessages((prev) => [...prev, optimisticMsg]);
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                lastMessagePreview: text,
+                lastMessageDirection: 'out' as const,
+                lastMessageDeliveryStatus: 'queued' as const,
+                lastMessageDeleted: false,
+                lastActivityLabel: timeLabel,
+                updatedAt: nowIso,
+              }
+            : c
+        )
+      );
+
+      // Preserve strict send order in background without blocking the UI
+      sendQueueRef.current = sendQueueRef.current.then(async () => {
+        try {
+          const res = await api.sendMessage(convId, {
+            text,
+            attachmentId: null,
+            replyToMessageId: replySnapshot?.id ?? null,
+          });
+          setMessages((prev) => {
+            const alreadyHasReal = prev.some((m) => m.id === res.message.id);
+            if (alreadyHasReal) {
+              return prev
+                .filter((m) => m.id !== tempId)
+                .map((m) => (m.id === res.message.id ? { ...m, ...res.message } : m));
+            }
+            return prev.map((m) => (m.id === tempId ? res.message : m));
+          });
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== convId) return c;
+              // Do not overwrite a newer in-flight optimistic message preview in the sidebar
+              const stillSendingNewer = pendingTempIdsRef.current.size > 1;
+              if (stillSendingNewer) return c;
+              return { ...c, ...res.conversation };
+            })
+          );
+        } catch (err) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempId));
+          setDraft((current) => (current.trim() ? current : text));
+          if (replySnapshot) setReplyToMsg((current) => current ?? replySnapshot);
+          pushToast(err instanceof Error ? err.message : 'Не удалось отправить сообщение.', 'error');
+        } finally {
+          pendingTempIdsRef.current.delete(tempId);
+        }
+      });
+      return;
+    }
+
+    if (sendingMsg) return;
     setSendingMsg(true);
     try {
       if (editingMsg) {
@@ -1205,14 +1550,6 @@ export function App() {
         const res = await api.editMessage(activeConv.id, editingMsg.id, text);
         setMessages((prev) => prev.map((m) => (m.id === editingMsg.id ? res.message : m)));
         setEditingMsg(null);
-      } else if (pendingAttachments.length === 0) {
-        const res = await api.sendMessage(activeConv.id, {
-          text,
-          attachmentId: null,
-          replyToMessageId: replyToMsg?.id ?? null,
-        });
-        setMessages((prev) => [...prev, res.message]);
-        setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
       } else {
         for (let i = 0; i < pendingAttachments.length; i++) {
           const res = await api.sendMessage(activeConv.id, {
@@ -1220,7 +1557,10 @@ export function App() {
             attachmentId: pendingAttachments[i].id,
             replyToMessageId: i === 0 ? replyToMsg?.id ?? null : null,
           });
-          setMessages((prev) => [...prev, res.message]);
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === res.message.id)) return prev;
+            return [...prev, res.message];
+          });
           setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
         }
       }
@@ -2297,7 +2637,18 @@ export function App() {
                     );
                   }
 
-                  const isStickerOnly = Boolean((m.stickerUrl || m.videoNote) && !m.text && !m.attachment && !m.deletedAt);
+                  const legacyCircleDoc =
+                    !m.videoNote &&
+                    m.attachment?.kind === 'document' &&
+                    /^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(m.attachment.fileName)
+                      ? m.attachment
+                      : null;
+                  const isStickerOnly = Boolean(
+                    (m.stickerUrl || m.videoNote || legacyCircleDoc) &&
+                      !m.text &&
+                      (!m.attachment || Boolean(legacyCircleDoc)) &&
+                      !m.deletedAt
+                  );
                   const isDeleted = Boolean(m.deletedAt);
                   const isIncomingGroupMsg = isGroupChat && resolvedDirection === 'in';
                   const senderMember = m.senderUserId
@@ -2376,8 +2727,16 @@ export function App() {
                             </div>
                           )}
 
-                          {m.videoNote && (
-                            <VideoNotePlayer url={m.videoNote.url} durationSeconds={m.videoNote.durationSeconds} />
+                          {(m.videoNote || legacyCircleDoc) && (
+                            <VideoNotePlayer
+                              url={m.videoNote ? m.videoNote.url : legacyCircleDoc!.url}
+                              durationSeconds={
+                                m.videoNote
+                                  ? m.videoNote.durationSeconds
+                                  : Math.max(1, Math.round(legacyCircleDoc!.durationSeconds || 5))
+                              }
+                              sending={m.id.startsWith('temp_')}
+                            />
                           )}
 
                           {m.stickerUrl &&
@@ -2410,7 +2769,7 @@ export function App() {
                             />
                           )}
 
-                          {m.attachment?.kind === 'document' && (
+                          {m.attachment?.kind === 'document' && !legacyCircleDoc && (
                             <div className="nx-doc-card" data-no-double-reaction>
                               <FileText size={18} style={{ flex: 'none' }} />
                               <div style={{ flex: 1, minWidth: 0 }}>
@@ -2530,7 +2889,7 @@ export function App() {
                               <span>Удалить</span>
                             </button>
                           )}
-                          {m.attachment && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
+                          {m.attachment && !legacyCircleDoc && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
                             <a
                               href={resolveDownloadUrl(m.attachment.url)}
                               download={m.attachment.fileName}

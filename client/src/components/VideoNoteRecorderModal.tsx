@@ -106,7 +106,8 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({ 
 
   useEffect(() => {
     if (!recording) return;
-    const id = window.setInterval(() => {
+    let rafId = 0;
+    const tick = () => {
       const sec = (Date.now() - startedAtRef.current) / 1000;
       setElapsed(sec);
       if (sec >= MAX_VIDEO_NOTE_SECONDS) {
@@ -117,9 +118,12 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({ 
         } catch {
           // ignore
         }
+        return;
       }
-    }, 100);
-    return () => window.clearInterval(id);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [recording]);
 
   const startRecording = () => {
@@ -146,24 +150,24 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({ 
           return;
         }
         const rawMime = recorder.mimeType || chosen.mimeType || 'video/webm';
-        const blob = new Blob(chunksRef.current, { type: rawMime });
+        const baseMime = rawMime.split(';')[0].trim().toLowerCase();
+        const normalizedMime =
+          baseMime === 'video/mp4' || baseMime === 'video/quicktime' ? 'video/mp4' : 'video/webm';
+        const blob = new Blob(chunksRef.current, { type: normalizedMime });
         chunksRef.current = [];
         if (blob.size < 1024) {
           setError('Видеокружок слишком короткий.');
           return;
         }
-        const ext = rawMime.includes('mp4') ? '.mp4' : '.webm';
-        const file = new File([blob], `circle-${Date.now()}${ext}`, { type: rawMime });
+        const ext = normalizedMime === 'video/mp4' ? '.mp4' : '.webm';
+        const file = new File([blob], `circle-${Date.now()}${ext}`, { type: normalizedMime });
         setSending(true);
         stopStream();
-        void onRecorded(file, duration)
-          .then(() => {
-            onClose();
-          })
-          .catch((err) => {
-            setError(err instanceof Error ? err.message : 'Не удалось отправить видеокружок.');
-            setSending(false);
-          });
+        // Hand off immediately so the chat renders an optimistic circle right away
+        onClose();
+        void onRecorded(file, duration).catch(() => {
+          // Errors are surfaced via toast in App.tsx
+        });
       };
 
       startedAtRef.current = Date.now();

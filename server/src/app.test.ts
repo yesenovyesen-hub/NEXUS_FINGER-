@@ -542,5 +542,36 @@ describe('NEXUS 2.0 Backend API', () => {
     expect(adminView.body.messages[1].senderName).toBeTruthy();
     expect(adminView.body.conversation.lastMessageDirection).toBe('in');
     expect(adminView.body.conversation.lastMessagePreview).toContain(': Привет от Валерии');
+
+    // Lightweight POST /read endpoint marks messages read without returning full history
+    const lightRead = await request(ctx.app)
+      .post(`/api/conversations/${orgGroupId}/read`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(lightRead.status).toBe(200);
+    expect(lightRead.body.readChanged).toBe(true);
+
+    // Android-style video circle uploaded with application/octet-stream MUST stay a videoNote (never document)
+    const androidCircleUpload = await request(ctx.app)
+      .post('/api/organizations/org_college/media')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('durationSeconds', '4')
+      .field('mediaPurpose', 'video_note')
+      .attach('file', Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04]), {
+        filename: 'circle-1796732968329.webm',
+        contentType: 'application/octet-stream',
+      });
+    expect(androidCircleUpload.status).toBe(201);
+    expect(androidCircleUpload.body.attachment.kind).toBe('video');
+    expect(androidCircleUpload.body.attachment.mimeType).toBe('video/webm');
+    expect(androidCircleUpload.body.attachment.isVideoNote).toBe(true);
+
+    const androidCircleMsg = await request(ctx.app)
+      .post(`/api/conversations/${orgGroupId}/messages`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: '', attachmentId: androidCircleUpload.body.attachment.id, isVideoNote: true });
+    expect(androidCircleMsg.status).toBe(201);
+    expect(androidCircleMsg.body.message.videoNote).toBeTruthy();
+    expect(androidCircleMsg.body.message.videoNote.durationSeconds).toBe(4);
+    expect(androidCircleMsg.body.message.attachment).toBeNull();
   });
 });

@@ -35,7 +35,7 @@ const MAX_ANIMATED_STICKER_SECONDS = 3.5;
 const MAX_STICKER_BYTES = 550 * 1024; // 550 KB (WhatsApp animated sticker spec is 500 KB)
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']);
-const ALLOWED_VIDEO_MIME = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']);
+const ALLOWED_VIDEO_MIME = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg', 'video/x-matroska']);
 const ALLOWED_AUDIO_MIME = new Set([
   'audio/webm',
   'audio/ogg',
@@ -1531,6 +1531,8 @@ export function createNexusApp(deps: {
       if (readChanged) {
         broadcastConversationEvent(conv, 'conversation:updated', {
           conversationId: conv.id,
+          reason: 'read',
+          readByUserId: req.user!.id,
           conversation: store.getConversationById(conv.id),
         });
       }
@@ -1545,6 +1547,33 @@ export function createNexusApp(deps: {
       messages,
       pendingTransfer,
       transferAudit,
+    });
+  });
+
+  // Lightweight read acknowledgement (avoids fetching full message history on every incoming WS message)
+  app.post('/api/conversations/:id/read', requireAuth, (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv) {
+      res.status(404).json({ error: 'Диалог не найден.' });
+      return;
+    }
+    if (!store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Нет доступа к этому диалогу.' });
+      return;
+    }
+    const readChanged = store.markConversationReadForUser(conv.id, req.user!.id);
+    const latestConv = store.getConversationById(conv.id) || conv;
+    if (readChanged) {
+      broadcastConversationEvent(latestConv, 'conversation:updated', {
+        conversationId: conv.id,
+        reason: 'read',
+        readByUserId: req.user!.id,
+        conversation: latestConv,
+      });
+    }
+    res.json({
+      readChanged,
+      conversation: serializeConversationForUser(latestConv, req.user!.id),
     });
   });
 
@@ -1680,7 +1709,11 @@ export function createNexusApp(deps: {
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();
     const isVoiceAttachment = attachment?.kind === 'voice';
-    const isVideoNoteAttachment = Boolean((parsed.data.isVideoNote || attachment?.isVideoNote) && attachment?.kind === 'video');
+    const isVideoNoteAttachment = Boolean(
+      parsed.data.isVideoNote ||
+        attachment?.isVideoNote ||
+        (attachment && /^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(attachment.fileName))
+    );
     const voicePayload = isVoiceAttachment && attachment
       ? {
           durationSeconds: Math.max(1, Math.round(attachment.durationSeconds || 1)),
@@ -1738,15 +1771,15 @@ export function createNexusApp(deps: {
       lastActivityLabel: timeLabel,
     });
 
-    await store.flush();
-
+    // Broadcast immediately over WebSocket & return HTTP 201 without blocking on Neon RTT.
+    // PostgresPersistence coalesces addMessage + updateConversation into a single async transaction and logs errors.
     const targetConv = updatedConv || conv;
     broadcastConversationEvent(targetConv, 'message:new', {
       conversationId: conv.id,
       messageId: message.id,
       senderUserId: req.user!.id,
       message,
-      conversation: updatedConv,
+      conversation: targetConv,
     });
 
     // Deliver real-time Web Push notification to offline/background recipients (lock screen & notification shade)
@@ -1814,10 +1847,15 @@ export function createNexusApp(deps: {
       text: parsed.data.text,
       editedAt: new Date().toISOString(),
     });
-    await store.flush();
 
-    broadcastConversationEvent(conv, 'message:updated', { conversationId: conv.id, messageId: msg.id });
-    res.json({ message: serializeMessageForUser(updated || msg, conv, req.user!.id) });
+    const finalMsg = updated || msg;
+    broadcastConversationEvent(conv, 'message:updated', {
+      conversationId: conv.id,
+      messageId: msg.id,
+      senderUserId: req.user!.id,
+      message: finalMsg,
+    });
+    res.json({ message: serializeMessageForUser(finalMsg, conv, req.user!.id) });
   });
 
   // Soft-delete own message (or admin)
@@ -1846,10 +1884,15 @@ export function createNexusApp(deps: {
       stickerUrl: null,
       deletedAt: new Date().toISOString(),
     });
-    await store.flush();
 
-    broadcastConversationEvent(conv, 'message:updated', { conversationId: conv.id, messageId: msg.id });
-    res.json({ message: serializeMessageForUser(updated || msg, conv, req.user!.id) });
+    const finalMsg = updated || msg;
+    broadcastConversationEvent(conv, 'message:updated', {
+      conversationId: conv.id,
+      messageId: msg.id,
+      senderUserId: req.user!.id,
+      message: finalMsg,
+    });
+    res.json({ message: serializeMessageForUser(finalMsg, conv, req.user!.id) });
   });
 
   // Incoming message (auto-reopens completed conversation per MVP policy)
@@ -2157,23 +2200,37 @@ export function createNexusApp(deps: {
     }
 
     const rawMime = file.mimetype || 'application/octet-stream';
-    const mime = rawMime.split(';')[0].trim().toLowerCase();
+    let mime = rawMime.split(';')[0].trim().toLowerCase();
+    const origExt = path.extname(file.originalname).toLowerCase();
+    const isCircleFileName = /^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(file.originalname);
+    const isVoiceFileName = /^voice-\d+\.(webm|ogg|oga|m4a|mp4|mp3|wav|aac)$/i.test(file.originalname);
+    const isVideoNoteUpload =
+      req.body?.mediaPurpose === 'video_note' ||
+      req.body?.isVideoNote === '1' ||
+      req.body?.isVideoNote === 'true' ||
+      isCircleFileName;
+
     let kind: MediaAttachment['kind'];
-    if (ALLOWED_IMAGE_MIME.has(mime)) {
-      kind = 'image';
-    } else if (ALLOWED_AUDIO_MIME.has(mime) || path.extname(file.originalname).match(/\.(ogg|oga|m4a|mp3|wav|aac)$/i)) {
-      kind = 'voice';
-    } else if (ALLOWED_VIDEO_MIME.has(mime)) {
+    if (isVideoNoteUpload) {
       kind = 'video';
-    } else if (ALLOWED_DOC_MIME.has(mime) || path.extname(file.originalname).match(/\.(pdf|docx?|xlsx?|csv|txt|zip|pptx?)$/i)) {
+      if (!ALLOWED_VIDEO_MIME.has(mime) || mime === 'video/x-matroska') {
+        mime = origExt === '.mp4' || origExt === '.mov' ? 'video/mp4' : 'video/webm';
+      }
+    } else if (ALLOWED_IMAGE_MIME.has(mime)) {
+      kind = 'image';
+    } else if (ALLOWED_AUDIO_MIME.has(mime) || isVoiceFileName || origExt.match(/\.(ogg|oga|m4a|mp3|wav|aac)$/i)) {
+      kind = 'voice';
+    } else if (ALLOWED_VIDEO_MIME.has(mime) || origExt.match(/\.(mp4|webm|mov|m4v)$/i)) {
+      kind = 'video';
+      if (!ALLOWED_VIDEO_MIME.has(mime) || mime === 'video/x-matroska') {
+        mime = origExt === '.mp4' || origExt === '.mov' || origExt === '.m4v' ? 'video/mp4' : 'video/webm';
+      }
+    } else if (ALLOWED_DOC_MIME.has(mime) || origExt.match(/\.(pdf|docx?|xlsx?|csv|txt|zip|pptx?)$/i)) {
       kind = 'document';
     } else {
       res.status(400).json({ error: `Формат файла «${rawMime}» не поддерживается.` });
       return;
     }
-
-    const isVideoNoteUpload =
-      req.body?.mediaPurpose === 'video_note' || req.body?.isVideoNote === '1' || req.body?.isVideoNote === 'true';
 
     let durationSeconds: number | null = null;
     if (kind === 'voice') {
@@ -2260,7 +2317,13 @@ export function createNexusApp(deps: {
     if (download) {
       res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(media.fileName)}`);
     }
-    res.setHeader('Content-Type', media.mimeType);
+    let contentType = media.mimeType || 'application/octet-stream';
+    if (contentType === 'application/octet-stream' || contentType === 'video/x-matroska') {
+      const lowerName = media.fileName.toLowerCase();
+      if (lowerName.endsWith('.webm')) contentType = 'video/webm';
+      else if (lowerName.endsWith('.mp4') || lowerName.endsWith('.mov')) contentType = 'video/mp4';
+    }
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
 

@@ -303,6 +303,11 @@ export const api = {
       transferAudit: TransferAuditRecord[];
     }>(`/api/conversations/${convId}/messages?markRead=${markRead ? '1' : '0'}`),
 
+  markConversationRead: (convId: string) =>
+    apiRequest<{ readChanged: boolean; conversation: Conversation }>(`/api/conversations/${convId}/read`, {
+      method: 'POST',
+    }),
+
   sendMessage: (
     convId: string,
     payload: {
