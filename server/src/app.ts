@@ -159,10 +159,12 @@ export function createNexusApp(deps: {
       };
     }
 
-    const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
-    const direction: 'in' | 'out' = isPeerChat
-      ? (lastNonSys.senderUserId === viewerUserId ? 'out' : 'in')
-      : (lastNonSys.direction === 'out' ? 'out' : 'in');
+    const isGroupConv = conv.channelType === 'group' || conv.isGroup;
+    const isPeerOrGroup = conv.channelType === 'direct' || isGroupConv;
+    const direction: 'in' | 'out' =
+      isPeerOrGroup && lastNonSys.senderUserId
+        ? (lastNonSys.senderUserId === viewerUserId ? 'out' : 'in')
+        : (lastNonSys.direction === 'out' ? 'out' : 'in');
 
     let previewText = '';
     if (lastNonSys.deletedAt) previewText = 'Сообщение удалено';
@@ -174,8 +176,12 @@ export function createNexusApp(deps: {
     else if (lastNonSys.attachment?.kind === 'document') previewText = `Файл: ${lastNonSys.attachment.fileName}`;
     else previewText = lastNonSys.text;
 
-    if (conv.channelType === 'group' && direction === 'in' && lastNonSys.senderName && !lastNonSys.deletedAt) {
-      previewText = `${lastNonSys.senderName}: ${previewText}`;
+    if (isGroupConv && direction === 'in' && !lastNonSys.deletedAt) {
+      const sender = lastNonSys.senderUserId ? store.getUserById(lastNonSys.senderUserId) : undefined;
+      const senderLabel = sender?.name || lastNonSys.senderName;
+      if (senderLabel) {
+        previewText = `${senderLabel}: ${previewText}`;
+      }
     }
 
     return {
@@ -234,21 +240,31 @@ export function createNexusApp(deps: {
   };
 
   const serializeMessageForUser = <T extends Message>(msg: T, conv: Conversation, viewerUserId: string): T => {
-    if ((conv.channelType === 'direct' || conv.channelType === 'group') && msg.direction !== 'sys') {
-      const sender = msg.senderUserId ? store.getUserById(msg.senderUserId) : undefined;
-      return {
-        ...msg,
-        direction: msg.senderUserId === viewerUserId ? 'out' : 'in',
-        ...(conv.channelType === 'group' && sender
-          ? {
-              senderName: sender.name,
-              senderAvatarUrl: sender.avatarUrl ?? null,
-              senderInitials: sender.avatarInitials,
-            }
-          : {}),
-      };
-    }
-    return msg;
+    if (msg.direction === 'sys') return msg;
+    const isGroupConv = conv.channelType === 'group' || conv.isGroup;
+    const isPeerOrGroup = conv.channelType === 'direct' || isGroupConv;
+    if (!isPeerOrGroup) return msg;
+
+    const sender = msg.senderUserId ? store.getUserById(msg.senderUserId) : undefined;
+    const resolvedDirection: 'in' | 'out' = msg.senderUserId
+      ? (msg.senderUserId === viewerUserId ? 'out' : 'in')
+      : msg.direction;
+    const resolvedSenderName = sender?.name || msg.senderName || (resolvedDirection === 'in' ? conv.name : undefined);
+
+    return {
+      ...msg,
+      direction: resolvedDirection,
+      ...(isGroupConv
+        ? {
+            senderName: resolvedSenderName ?? null,
+            senderAvatarUrl: sender?.avatarUrl ?? msg.senderAvatarUrl ?? null,
+            senderInitials:
+              sender?.avatarInitials ||
+              msg.senderInitials ||
+              (resolvedSenderName ? makeInitials(resolvedSenderName) : null),
+          }
+        : {}),
+    };
   };
 
   const broadcastConversationEvent = (
@@ -1649,13 +1665,18 @@ export function createNexusApp(deps: {
     }
 
     const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
-    const hasOnlineRecipient =
-      isPeerChat &&
-      Array.isArray(conv.participantIds) &&
-      conv.participantIds.some((pid) => pid !== req.user!.id && hub.isUserOnline(pid));
-    const waResult = isPeerChat
-      ? { mode: 'live' as const, deliveryStatus: (hasOnlineRecipient ? 'delivered' : 'sent') as 'sent' | 'delivered' }
-      : await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
+    const isInternalGroup = conv.isGroup && !whatsapp.getStatus().configured;
+    let hasOnlineRecipient = false;
+    if (isPeerChat && Array.isArray(conv.participantIds)) {
+      hasOnlineRecipient = conv.participantIds.some((pid) => pid !== req.user!.id && hub.isUserOnline(pid));
+    } else if (isInternalGroup) {
+      const orgMemberIds = store.getMembersForOrg(conv.organizationId).map((m) => m.user.id);
+      hasOnlineRecipient = orgMemberIds.some((uid) => uid !== req.user!.id && hub.isUserOnline(uid));
+    }
+    const waResult =
+      isPeerChat || isInternalGroup
+        ? { mode: 'live' as const, deliveryStatus: (hasOnlineRecipient ? 'delivered' : 'sent') as 'sent' | 'delivered' }
+        : await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();
     const isVoiceAttachment = attachment?.kind === 'voice';
@@ -1681,6 +1702,8 @@ export function createNexusApp(deps: {
       direction: 'out',
       senderUserId: req.user!.id,
       senderName: req.user!.name,
+      senderAvatarUrl: req.user!.avatarUrl ?? null,
+      senderInitials: req.user!.avatarInitials,
       text,
       replyTo,
       attachment: isVoiceAttachment || isVideoNoteAttachment ? null : attachment,

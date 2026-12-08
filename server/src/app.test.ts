@@ -499,5 +499,48 @@ describe('NEXUS 2.0 Backend API', () => {
       .set('Authorization', `Bearer ${tokenB}`);
     expect(leaveRes.status).toBe(200);
     expect(leaveRes.body.left).toBe(true);
+
+    // Org-level group (isGroup: true without channelType: 'group') also attributes sender & direction per account
+    const orgGroup = await request(ctx.app)
+      .post('/api/organizations/org_college/conversations')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Амина Тест', isGroup: true, memberCount: 2 });
+    expect(orgGroup.status).toBe(201);
+    const orgGroupId = orgGroup.body.conversation.id as string;
+
+    const msgFromAdmin = await request(ctx.app)
+      .post(`/api/conversations/${orgGroupId}/messages`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ text: 'Привет от админа' });
+    expect(msgFromAdmin.status).toBe(201);
+    expect(msgFromAdmin.body.message.direction).toBe('out');
+
+    const msgFromValeriya = await request(ctx.app)
+      .post(`/api/conversations/${orgGroupId}/messages`)
+      .set('Authorization', `Bearer ${valeriyaToken}`)
+      .send({ text: 'Привет от Валерии' });
+    expect(msgFromValeriya.status).toBe(201);
+    expect(msgFromValeriya.body.message.direction).toBe('out');
+
+    const valeriyaView = await request(ctx.app)
+      .get(`/api/conversations/${orgGroupId}/messages?markRead=1`)
+      .set('Authorization', `Bearer ${valeriyaToken}`);
+    expect(valeriyaView.status).toBe(200);
+    expect(valeriyaView.body.messages[0].direction).toBe('in');
+    expect(valeriyaView.body.messages[0].senderName).toBeTruthy();
+    expect(valeriyaView.body.messages[0].senderInitials).toBeTruthy();
+    expect(valeriyaView.body.messages[1].direction).toBe('out');
+    expect(valeriyaView.body.conversation.lastMessageDirection).toBe('out');
+
+    const adminView = await request(ctx.app)
+      .get(`/api/conversations/${orgGroupId}/messages`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminView.status).toBe(200);
+    expect(adminView.body.messages[0].direction).toBe('out');
+    expect(adminView.body.messages[0].deliveryStatus).toBe('read');
+    expect(adminView.body.messages[1].direction).toBe('in');
+    expect(adminView.body.messages[1].senderName).toBeTruthy();
+    expect(adminView.body.conversation.lastMessageDirection).toBe('in');
+    expect(adminView.body.conversation.lastMessagePreview).toContain(': Привет от Валерии');
   });
 });

@@ -2210,22 +2210,79 @@ textarea:focus-visible {
 
   .nx-composer {
     flex-wrap: wrap;
+    align-items: center;
     padding: 8px 10px 10px;
-    gap: 6px;
+    gap: 8px 6px;
   }
 
   .nx-composer-input {
     order: -1;
-    flex-basis: 100%;
+    flex: 0 0 100%;
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
     padding: 10px 12px;
   }
 
-  .nx-composer > .nx-btn-primary {
-    margin-left: auto;
-    height: 38px;
-    padding: 0 14px;
+  .nx-composer .nx-composer-btn-label {
+    display: none;
+  }
+
+  .nx-composer > button,
+  .nx-composer > .nx-attach-menu {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 44px;
+  }
+
+  .nx-composer > button {
+    width: auto;
+    padding: 0;
+    border-radius: var(--radius-md);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .nx-composer > .nx-btn-ghost {
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+  }
+
+  .nx-composer > .nx-attach-menu .nx-attach-trigger {
+    width: 100%;
+    height: 44px;
+    padding: 0;
+    border-radius: var(--radius-md);
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+  }
+
+  .nx-composer > button svg,
+  .nx-composer > .nx-attach-menu .nx-attach-trigger svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .nx-composer > .nx-composer-send-btn {
+    margin-left: 0;
+    flex: 1 1 0;
+    height: 44px;
+    padding: 0;
+    border-radius: var(--radius-md);
+    justify-content: center;
+  }
+
+  .nx-composer > .nx-composer-send-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .nx-composer > .nx-voice-rec-bar {
+    flex: 2.6 1 auto;
+    height: 44px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    justify-content: space-between;
   }
 
   .nx-bc-grid {
@@ -2967,11 +3024,26 @@ textarea:focus-visible {
 }
 
 .nx-msg-sender-name {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--signal-amber);
   margin-bottom: 3px;
+  line-height: 1.25;
 }
+
+.nx-sender-tone-0 { color: #b45309; }
+.nx-sender-tone-1 { color: #0369a1; }
+.nx-sender-tone-2 { color: #047857; }
+.nx-sender-tone-3 { color: #6d28d9; }
+.nx-sender-tone-4 { color: #be123c; }
+.nx-sender-tone-5 { color: #0f766e; }
+
+[data-theme='dark'] .nx-sender-tone-0 { color: #fbbf24; }
+[data-theme='dark'] .nx-sender-tone-1 { color: #38bdf8; }
+[data-theme='dark'] .nx-sender-tone-2 { color: #34d399; }
+[data-theme='dark'] .nx-sender-tone-3 { color: #c084fc; }
+[data-theme='dark'] .nx-sender-tone-4 { color: #fb7185; }
+[data-theme='dark'] .nx-sender-tone-5 { color: #2dd4bf; }
 
 .nx-push-banner {
   display: flex;
@@ -3447,6 +3519,11 @@ textarea:focus-visible {
 .nx-group-msg-avatar {
   flex: none;
   margin-bottom: 2px;
+}
+
+.nx-group-msg-avatar-spacer {
+  width: 30px;
+  height: 1px;
 }
 
 .nx-group-invite-box {

@@ -118,6 +118,14 @@ const ROLE_LABELS: Record<string, string> = {
   employee: 'Сотрудник',
 };
 
+function getSenderToneIndex(key: string): number {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return hash % 6;
+}
+
 function applyThemeToDom(pref: ThemePreference) {
   const root = document.documentElement;
   if (pref === 'system') {
@@ -2262,47 +2270,88 @@ export function App() {
 
             {/* Messages Timeline */}
             <div className="nx-messages">
-              {messages.filter((message) => message.conversationId === activeConvId).map((m) => {
-                if (m.direction === 'sys') {
-                  return (
-                    <div key={m.id} id={`msg-${m.id}`} className="nx-msg-row sys">
-                      <div className={`nx-sys-pill ${m.systemType === 'transfer' ? 'transfer' : ''}`}>
-                        {m.systemType === 'transfer' && <ArrowRightLeft size={12} />}
-                        <span>{m.text}</span>
-                      </div>
-                    </div>
-                  );
-                }
+              {(() => {
+                const visibleMessages = messages.filter((message) => message.conversationId === activeConvId);
+                const isGroupChat = Boolean(activeConv.isGroup || activeConv.channelType === 'group');
+                const isPeerChat = activeConv.channelType === 'direct' || isGroupChat;
+                const resolveDirection = (msg: Message): Message['direction'] => {
+                  if (msg.direction === 'sys') return 'sys';
+                  if (isPeerChat && msg.senderUserId) {
+                    return msg.senderUserId === user.id ? 'out' : 'in';
+                  }
+                  return msg.direction;
+                };
+                const resolveSenderKey = (msg: Message): string =>
+                  msg.senderUserId || msg.senderName || activeConv.name || 'member';
 
-                const isStickerOnly = Boolean((m.stickerUrl || m.videoNote) && !m.text && !m.attachment && !m.deletedAt);
-                const isDeleted = Boolean(m.deletedAt);
-                const isPeerChat = activeConv.channelType === 'direct' || activeConv.channelType === 'group';
-                const showGroupAvatar = activeConv.channelType === 'group' && m.direction === 'in';
-
-                return (
-                  <div
-                    key={m.id}
-                    id={`msg-${m.id}`}
-                    className={`nx-msg-row ${m.direction} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
-                  >
-                    <div className={showGroupAvatar ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
-                      {showGroupAvatar && (
-                        <div className="nx-group-msg-avatar">
-                          <UserAvatar
-                            initials={m.senderInitials || getInitials(m.senderName || 'УЧ')}
-                            avatarUrl={m.senderAvatarUrl}
-                            size={28}
-                            fontSize={10}
-                          />
+                return visibleMessages.map((m, idx) => {
+                  const resolvedDirection = resolveDirection(m);
+                  if (resolvedDirection === 'sys') {
+                    return (
+                      <div key={m.id} id={`msg-${m.id}`} className="nx-msg-row sys">
+                        <div className={`nx-sys-pill ${m.systemType === 'transfer' ? 'transfer' : ''}`}>
+                          {m.systemType === 'transfer' && <ArrowRightLeft size={12} />}
+                          <span>{m.text}</span>
                         </div>
-                      )}
-                      <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
-                      onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
-                      onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
-                      onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
-                      {activeConv.channelType === 'group' && m.direction === 'in' && m.senderName && (
-                        <div className="nx-msg-sender-name">{m.senderName}</div>
-                      )}
+                      </div>
+                    );
+                  }
+
+                  const isStickerOnly = Boolean((m.stickerUrl || m.videoNote) && !m.text && !m.attachment && !m.deletedAt);
+                  const isDeleted = Boolean(m.deletedAt);
+                  const isIncomingGroupMsg = isGroupChat && resolvedDirection === 'in';
+                  const senderMember = m.senderUserId
+                    ? orgMembers.find((om) => om.userId === m.senderUserId)
+                    : undefined;
+                  const resolvedSenderName = m.senderName || senderMember?.name || (isIncomingGroupMsg ? activeConv.name : '');
+                  const resolvedSenderAvatar = m.senderAvatarUrl ?? null;
+                  const resolvedSenderInitials =
+                    m.senderInitials || senderMember?.avatarInitials || getInitials(resolvedSenderName || 'УЧ');
+                  const senderKey = resolveSenderKey(m);
+                  const prevMsg = idx > 0 ? visibleMessages[idx - 1] : null;
+                  const nextMsg = idx < visibleMessages.length - 1 ? visibleMessages[idx + 1] : null;
+                  const prevSameSender =
+                    isIncomingGroupMsg &&
+                    Boolean(prevMsg) &&
+                    resolveDirection(prevMsg!) === 'in' &&
+                    resolveSenderKey(prevMsg!) === senderKey;
+                  const nextSameSender =
+                    isIncomingGroupMsg &&
+                    Boolean(nextMsg) &&
+                    resolveDirection(nextMsg!) === 'in' &&
+                    resolveSenderKey(nextMsg!) === senderKey;
+                  const showSenderName = isIncomingGroupMsg && Boolean(resolvedSenderName) && !prevSameSender;
+                  const showSenderAvatar = isIncomingGroupMsg && !nextSameSender;
+
+                  return (
+                    <div
+                      key={m.id}
+                      id={`msg-${m.id}`}
+                      className={`nx-msg-row ${resolvedDirection} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                    >
+                      <div className={isIncomingGroupMsg ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
+                        {isIncomingGroupMsg &&
+                          (showSenderAvatar ? (
+                            <div className="nx-group-msg-avatar" title={resolvedSenderName || undefined}>
+                              <UserAvatar
+                                initials={resolvedSenderInitials}
+                                avatarUrl={resolvedSenderAvatar}
+                                size={30}
+                                fontSize={10.5}
+                              />
+                            </div>
+                          ) : (
+                            <div className="nx-group-msg-avatar nx-group-msg-avatar-spacer" aria-hidden="true" />
+                          ))}
+                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
+                        onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
+                        onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
+                        onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
+                        {showSenderName && (
+                          <div className={`nx-msg-sender-name nx-sender-tone-${getSenderToneIndex(senderKey)}`}>
+                            {resolvedSenderName}
+                          </div>
+                        )}
 
                       {isDeleted ? (
                         <div className="nx-msg-deleted">Сообщение удалено</div>
@@ -2395,10 +2444,10 @@ export function App() {
                         <span className="nx-msg-meta">
                           {m.pinned && <Pin size={10} />}
                           {m.editedAt && !isDeleted && <span>изм.</span>}
-                          {m.direction === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
+                          {resolvedDirection === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
                           <span>{m.timeLabel}</span>
                         </span>
-                        {m.direction === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
+                        {resolvedDirection === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
                           <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
                         )}
                       </div>
@@ -2496,8 +2545,9 @@ export function App() {
                       </>
                     )}
                   </div>
-                );
-              })}
+                  );
+                });
+              })()}
               <div ref={messagesEndRef} />
             </div>
 
@@ -2721,12 +2771,13 @@ export function App() {
 
                     <button
                       type="button"
-                      className={`nx-btn nx-btn-ghost nx-btn-sm ${openPop === 'quick' ? 'active' : ''}`}
+                      className={`nx-btn nx-btn-ghost nx-btn-sm nx-composer-quick-btn ${openPop === 'quick' ? 'active' : ''}`}
                       title="Быстрые фразы"
+                      aria-label="Фразы"
                       onClick={() => setOpenPop(openPop === 'quick' ? null : 'quick')}
                     >
-                      <Zap size={14} />
-                      <span>Фразы</span>
+                      <Zap size={16} />
+                      <span className="nx-composer-btn-label">Фразы</span>
                     </button>
 
                     <textarea
@@ -2779,12 +2830,14 @@ export function App() {
 
                     <button
                       type="button"
-                      className="nx-btn nx-btn-primary"
+                      className="nx-btn nx-btn-primary nx-composer-send-btn"
+                      title={editingMsg ? 'Сохранить' : 'Отправить'}
+                      aria-label={editingMsg ? 'Сохранить' : 'Отправить'}
                       disabled={sendingMsg || uploadingMedia || (!draft.trim() && pendingAttachments.length === 0)}
                       onClick={() => void handleSendMessage()}
                     >
-                      <Send size={14} />
-                      <span>{editingMsg ? 'Сохранить' : 'Отправить'}</span>
+                      <Send size={15} />
+                      <span className="nx-composer-btn-label">{editingMsg ? 'Сохранить' : 'Отправить'}</span>
                     </button>
                   </div>
                 </>

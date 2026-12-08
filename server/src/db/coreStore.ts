@@ -160,8 +160,14 @@ export class CoreStore {
     const affected: Conversation[] = [];
     const affectedIds = new Set<string>();
     const eligibleConvIds = new Set<string>();
+    const userOrgIds = new Set(this.getMembershipsForUser(userId).map((m) => m.organizationId));
     for (const c of this.state.conversations) {
-      if ((c.channelType === 'direct' || c.channelType === 'group') && Array.isArray(c.participantIds) && c.participantIds.includes(userId)) {
+      const isPeerMember =
+        (c.channelType === 'direct' || c.channelType === 'group') &&
+        Array.isArray(c.participantIds) &&
+        c.participantIds.includes(userId);
+      const isOrgGroupMember = c.isGroup && !Array.isArray(c.participantIds) && userOrgIds.has(c.organizationId);
+      if (isPeerMember || isOrgGroupMember) {
         eligibleConvIds.add(c.id);
       }
     }
@@ -206,9 +212,25 @@ export class CoreStore {
           changed = true;
         }
       }
-    } else if (conv.unreadCount > 0) {
-      conv.unreadCount = 0;
-      changed = true;
+    } else {
+      if (conv.unreadCount > 0) {
+        conv.unreadCount = 0;
+        changed = true;
+      }
+      if (conv.isGroup) {
+        for (const m of this.state.messages) {
+          if (
+            m.conversationId === conversationId &&
+            m.direction !== 'sys' &&
+            m.senderUserId &&
+            m.senderUserId !== userId &&
+            m.deliveryStatus !== 'read'
+          ) {
+            m.deliveryStatus = 'read';
+            changed = true;
+          }
+        }
+      }
     }
     if (changed) {
       conv.updatedAt = new Date().toISOString();
