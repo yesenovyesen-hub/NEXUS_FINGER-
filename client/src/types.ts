@@ -175,6 +175,9 @@ export interface Conversation {
   pinnedMessage?: Message | null;
   pendingTransfer?: TransferRequest | null;
   lastMessagePreview?: string;
+  lastMessageDirection?: 'in' | 'out' | null;
+  lastMessageDeliveryStatus?: Message['deliveryStatus'] | null;
+  lastMessageDeleted?: boolean;
   lastActivityLabel: string;
   updatedAt: string;
 }

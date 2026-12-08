@@ -8,7 +8,6 @@ import {
   BookOpen,
   Camera,
   Check,
-  CheckCheck,
   CheckCircle2,
   Clock,
   Copy,
@@ -61,6 +60,7 @@ import { VideoMessagePlayer } from './components/VideoMessagePlayer';
 import { WhatsAppStickerImportModal } from './components/WhatsAppStickerImportModal';
 import { InterfaceSettings, InteractionDialog, ReactionSettings } from './components/InteractionSettings';
 import { MessageReactionAction, ReactionChips } from './components/MessageReactionControls';
+import { MessageStatusChecks } from './components/MessageStatusChecks';
 import { useWorkspaceLayout } from './components/workspaceLayout';
 import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, isReactionEmoji, type PreferencesPatch } from '../../server/src/interactionPreferences';
 import { formatDurationShort, formatFileSize, validateAttachmentFile } from './utils/mediaValidation';
@@ -692,13 +692,31 @@ export function App() {
       if (ev.type === 'presence:updated') {
         const p = ev.payload as { userId?: string; online?: boolean; lastSeenAt?: string };
         if (p?.userId) {
+          const isOnlineNow = Boolean(p.online);
+          let matchedActivePeer = false;
           setConversations((prev) =>
-            prev.map((c) =>
-              c.peerUserId === p.userId
-                ? { ...c, peerOnline: Boolean(p.online), ...(p.lastSeenAt ? { peerLastSeenAt: p.lastSeenAt } : {}) }
-                : c
-            )
+            prev.map((c) => {
+              if (c.peerUserId !== p.userId) return c;
+              if (c.id === activeConvRef.current) matchedActivePeer = true;
+              return {
+                ...c,
+                peerOnline: isOnlineNow,
+                ...(p.lastSeenAt ? { peerLastSeenAt: p.lastSeenAt } : {}),
+                ...(isOnlineNow && c.lastMessageDirection === 'out' && c.lastMessageDeliveryStatus === 'sent'
+                  ? { lastMessageDeliveryStatus: 'delivered' as const }
+                  : {}),
+              };
+            })
           );
+          if (isOnlineNow && matchedActivePeer) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.direction === 'out' && m.deliveryStatus === 'sent'
+                  ? { ...m, deliveryStatus: 'delivered' as const }
+                  : m
+              )
+            );
+          }
         }
         return;
       }
@@ -746,7 +764,8 @@ export function App() {
       };
       const targetConvId = payload?.conversationId || payload?.conversation?.id || payload?.transfer?.conversationId;
       if (targetConvId && targetConvId === activeConvId) {
-        void loadConversationMessages(activeConvId, ev.type === 'message:new');
+        const shouldMarkRead = ev.type === 'message:new' && document.visibilityState !== 'hidden';
+        void loadConversationMessages(activeConvId, shouldMarkRead);
       }
       if (ev.type === 'transfer:expired' && payload?.transfer) {
         pushToast(`Время подтверждения передачи (${payload.transfer.toUserName}) истекло. Прежний ответственный сохранён.`, 'amber');
@@ -758,6 +777,17 @@ export function App() {
 
     return disconnect;
   }, [authReady, user, activeOrgId, activeConvId, loadOrganizations, loadOrgWorkspace, loadConversationMessages, applyReaction, pushToast]);
+
+  // Mark active conversation as read when returning to a previously backgrounded tab
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && activeConvRef.current) {
+        void loadConversationMessages(activeConvRef.current, true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [loadConversationMessages]);
 
   // Auto-refresh pending transfer right after server deadline passes
   useEffect(() => {
@@ -1695,8 +1725,21 @@ export function App() {
                           <span className="nx-conv-time">{c.lastActivityLabel}</span>
                         </div>
                         <div className="nx-conv-row2">
-                          <span className="nx-conv-preview">{c.lastMessagePreview || 'Нет сообщений'}</span>
-                          {c.unreadCount > 0 && <span className="nx-unread-badge">{c.unreadCount}</span>}
+                          <span className="nx-conv-preview">
+                            {c.lastMessageDirection === 'out' && !c.lastMessageDeleted && c.lastMessagePreview && (
+                              <span className="nx-conv-you">Вы: </span>
+                            )}
+                            {c.lastMessagePreview || 'Нет сообщений'}
+                          </span>
+                          {c.unreadCount > 0 ? (
+                            <span className="nx-unread-badge">{c.unreadCount}</span>
+                          ) : (
+                            c.lastMessageDirection === 'out' &&
+                            !c.lastMessageDeleted &&
+                            c.lastMessageDeliveryStatus && (
+                              <MessageStatusChecks status={c.lastMessageDeliveryStatus} placement="list" />
+                            )
+                          )}
                         </div>
                         <div className="nx-chips">
                           {dueChip && <span className={`nx-chip ${dueChip.overdue ? 'red' : 'amber'}`}>{dueChip.text}</span>}
@@ -2349,16 +2392,14 @@ export function App() {
                       )}
 
                       <div className="nx-msg-footer">
-                        {m.pinned && <Pin size={10} />}
-                        {m.editedAt && !isDeleted && <span>изм.</span>}
-                        {m.direction === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
-                        <span>{m.timeLabel}</span>
-                        {m.direction === 'out' && isPeerChat && !isDeleted && (
-                          m.deliveryStatus === 'read' ? (
-                            <CheckCheck size={13} className="nx-read-check read" aria-label="Прочитано" />
-                          ) : (
-                            <Check size={13} className="nx-read-check" aria-label="Отправлено" />
-                          )
+                        <span className="nx-msg-meta">
+                          {m.pinned && <Pin size={10} />}
+                          {m.editedAt && !isDeleted && <span>изм.</span>}
+                          {m.direction === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
+                          <span>{m.timeLabel}</span>
+                        </span>
+                        {m.direction === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
+                          <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
                         )}
                       </div>
                     </div>

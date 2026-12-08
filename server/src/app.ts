@@ -147,9 +147,49 @@ export function createNexusApp(deps: {
     return name.trim().slice(0, 2).toUpperCase() || 'NX';
   };
 
+  const buildLastMessageSummary = (conv: Conversation, viewerUserId: string) => {
+    const msgs = store.getMessagesForConversation(conv.id);
+    const lastNonSys = [...msgs].reverse().find((m) => m.direction !== 'sys');
+    if (!lastNonSys) {
+      return {
+        lastMessagePreview: '',
+        lastMessageDirection: null as 'in' | 'out' | null,
+        lastMessageDeliveryStatus: null as Message['deliveryStatus'] | null,
+        lastMessageDeleted: false,
+      };
+    }
+
+    const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
+    const direction: 'in' | 'out' = isPeerChat
+      ? (lastNonSys.senderUserId === viewerUserId ? 'out' : 'in')
+      : (lastNonSys.direction === 'out' ? 'out' : 'in');
+
+    let previewText = '';
+    if (lastNonSys.deletedAt) previewText = 'Сообщение удалено';
+    else if (lastNonSys.videoNote) previewText = 'Видеокружок';
+    else if (lastNonSys.voice) previewText = 'Голосовое сообщение';
+    else if (lastNonSys.stickerUrl) previewText = 'Стикер';
+    else if (lastNonSys.attachment?.kind === 'video') previewText = 'Видео';
+    else if (lastNonSys.attachment?.kind === 'image') previewText = 'Фото';
+    else if (lastNonSys.attachment?.kind === 'document') previewText = `Файл: ${lastNonSys.attachment.fileName}`;
+    else previewText = lastNonSys.text;
+
+    if (conv.channelType === 'group' && direction === 'in' && lastNonSys.senderName && !lastNonSys.deletedAt) {
+      previewText = `${lastNonSys.senderName}: ${previewText}`;
+    }
+
+    return {
+      lastMessagePreview: previewText,
+      lastMessageDirection: direction,
+      lastMessageDeliveryStatus: lastNonSys.deliveryStatus ?? null,
+      lastMessageDeleted: Boolean(lastNonSys.deletedAt),
+    };
+  };
+
   const serializeConversationForUser = (conv: Conversation, viewerUserId: string) => {
     const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
     const unreadCount = isPeerChat ? (conv.unreadByUser?.[viewerUserId] ?? 0) : conv.unreadCount;
+    const lastSummary = buildLastMessageSummary(conv, viewerUserId);
 
     if (conv.channelType === 'direct' && Array.isArray(conv.participantIds)) {
       const peerId = conv.participantIds.find((id) => id !== viewerUserId) ?? conv.participantIds[0];
@@ -167,6 +207,7 @@ export function createNexusApp(deps: {
           peerAvatarUrl: peer.avatarUrl ?? null,
           peerOnline: hub.isUserOnline(peer.id),
           peerLastSeenAt: peer.lastSeenAt ?? null,
+          ...lastSummary,
         };
       }
     }
@@ -179,6 +220,7 @@ export function createNexusApp(deps: {
     return {
       ...conv,
       unreadCount,
+      ...lastSummary,
       ...(conv.channelType === 'group' && Array.isArray(conv.participantIds)
         ? {
             memberCount: conv.participantIds.length,
@@ -1366,29 +1408,11 @@ export function createNexusApp(deps: {
     transfers.sweepExpired();
 
     const conversations = store.getConversationsVisibleToUser(orgId, req.user!.id).map((c) => {
-      const msgs = store.getMessagesForConversation(c.id);
-      const lastNonSys = [...msgs].reverse().find((m) => m.direction !== 'sys');
-      const pinned = c.pinnedMessageId ? msgs.find((m) => m.id === c.pinnedMessageId) ?? null : null;
+      const pinned = c.pinnedMessageId ? store.getMessageById(c.pinnedMessageId) ?? null : null;
       const pendingTransfer = store.getPendingTransferForConversation(c.id) ?? null;
-
-      let previewText = '';
-      if (lastNonSys) {
-        if (lastNonSys.deletedAt) previewText = 'Сообщение удалено';
-        else if (lastNonSys.videoNote) previewText = 'Видеокружок';
-        else if (lastNonSys.voice) previewText = 'Голосовое сообщение';
-        else if (lastNonSys.stickerUrl) previewText = 'Стикер';
-        else if (lastNonSys.attachment?.kind === 'video') previewText = 'Видео';
-        else if (lastNonSys.attachment?.kind === 'image') previewText = 'Фото';
-        else if (lastNonSys.attachment?.kind === 'document') previewText = `Файл: ${lastNonSys.attachment.fileName}`;
-        else previewText = lastNonSys.text;
-        if (c.channelType === 'group' && lastNonSys.senderName && !lastNonSys.deletedAt) {
-          previewText = `${lastNonSys.senderName}: ${previewText}`;
-        }
-      }
 
       return {
         ...serializeConversationForUser(c, req.user!.id),
-        lastMessagePreview: previewText,
         pinnedMessage: pinned ? serializeMessageForUser(pinned, c, req.user!.id) : null,
         pendingTransfer,
       };
@@ -1625,8 +1649,12 @@ export function createNexusApp(deps: {
     }
 
     const isPeerChat = conv.channelType === 'direct' || conv.channelType === 'group';
+    const hasOnlineRecipient =
+      isPeerChat &&
+      Array.isArray(conv.participantIds) &&
+      conv.participantIds.some((pid) => pid !== req.user!.id && hub.isUserOnline(pid));
     const waResult = isPeerChat
-      ? { mode: 'live' as const, deliveryStatus: 'sent' as const }
+      ? { mode: 'live' as const, deliveryStatus: (hasOnlineRecipient ? 'delivered' : 'sent') as 'sent' | 'delivered' }
       : await whatsapp.sendText(conv.phone || '', text || (sticker ? `[Стикер: ${sticker.name}]` : '[Вложение]'));
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();

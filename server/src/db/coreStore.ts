@@ -156,6 +156,40 @@ export class CoreStore {
     return [...peers];
   }
 
+  markMessagesDeliveredForUser(userId: string): Conversation[] {
+    const affected: Conversation[] = [];
+    const affectedIds = new Set<string>();
+    const eligibleConvIds = new Set<string>();
+    for (const c of this.state.conversations) {
+      if ((c.channelType === 'direct' || c.channelType === 'group') && Array.isArray(c.participantIds) && c.participantIds.includes(userId)) {
+        eligibleConvIds.add(c.id);
+      }
+    }
+    if (eligibleConvIds.size === 0) return affected;
+
+    let anyChanged = false;
+    for (const m of this.state.messages) {
+      if (
+        eligibleConvIds.has(m.conversationId) &&
+        m.direction !== 'sys' &&
+        m.senderUserId !== userId &&
+        m.deliveryStatus === 'sent'
+      ) {
+        m.deliveryStatus = 'delivered';
+        anyChanged = true;
+        if (!affectedIds.has(m.conversationId)) {
+          affectedIds.add(m.conversationId);
+          const conv = this.getConversationById(m.conversationId);
+          if (conv) affected.push(conv);
+        }
+      }
+    }
+    if (anyChanged) {
+      this.persist();
+    }
+    return affected;
+  }
+
   markConversationReadForUser(conversationId: string, userId: string): boolean {
     const conv = this.getConversationById(conversationId);
     if (!conv) return false;

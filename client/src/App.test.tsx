@@ -6,6 +6,7 @@ import { SettingsMenu } from './components/SettingsMenu';
 import { OrgSelector } from './components/OrgSelector';
 import { EmojiStickerPicker } from './components/EmojiStickerPicker';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
+import { MessageStatusChecks } from './components/MessageStatusChecks';
 import type { Organization, Conversation } from './types';
 
 describe('NEXUS 2.0 Frontend Components', () => {
@@ -397,5 +398,19 @@ describe('NEXUS 2.0 Frontend Components', () => {
     // Mobile bottom navigation bar is mounted and provides thumb-zone access to Справки
     const mobileNav = screen.getByTestId('mobile-bottom-nav');
     expect(mobileNav).toBeInTheDocument();
+  });
+
+  it('MessageStatusChecks renders distinct 3-state indicators for sent, delivered, and read', () => {
+    const { rerender } = render(<MessageStatusChecks status="sent" placement="list" />);
+    const sentEl = screen.getByRole('img', { name: 'Отправлено' });
+    expect(sentEl).toHaveClass('is-sent', 'nx-read-check--list');
+
+    rerender(<MessageStatusChecks status="delivered" placement="list" />);
+    const deliveredEl = screen.getByRole('img', { name: 'Доставлено' });
+    expect(deliveredEl).toHaveClass('is-delivered', 'nx-read-check--list');
+
+    rerender(<MessageStatusChecks status="read" placement="bubble" />);
+    const readEl = screen.getByRole('img', { name: 'Прочитано' });
+    expect(readEl).toHaveClass('is-read', 'nx-read-check--bubble');
   });
 });

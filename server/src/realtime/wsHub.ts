@@ -86,6 +86,20 @@ export class RealtimeHub {
       );
 
       if (!wasOnline) {
+        const deliveredConvs = this.store.markMessagesDeliveredForUser(payload.sub);
+        for (const conv of deliveredConvs) {
+          if (Array.isArray(conv.participantIds)) {
+            const recipients = conv.participantIds.filter((id) => id !== payload.sub);
+            if (recipients.length > 0) {
+              this.broadcastToUsers(
+                recipients,
+                'conversation:updated',
+                { conversationId: conv.id },
+                conv.organizationId
+              );
+            }
+          }
+        }
         const peerIds = this.store.getPeerUserIdsForUser(payload.sub);
         if (peerIds.length > 0) {
           this.broadcastToUsers(peerIds, 'presence:updated', {

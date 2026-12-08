@@ -39,6 +39,13 @@
   --bubble-out: #161719;
   --bubble-out-ink: #f7f7f5;
 
+  --check-list-sent: #7b818c;
+  --check-list-delivered: #4b525e;
+  --check-list-read: #2a9663;
+  --check-bubble-sent: rgba(247, 247, 245, 0.68);
+  --check-bubble-delivered: rgba(247, 247, 245, 0.9);
+  --check-bubble-read: #56c28f;
+
   --shadow-sm: 0 1px 2px rgba(17, 17, 16, 0.06);
   --shadow-md: 0 8px 24px rgba(17, 17, 16, 0.1), 0 1px 2px rgba(17, 17, 16, 0.06);
   --shadow-lg: 0 18px 42px rgba(17, 17, 16, 0.16), 0 2px 6px rgba(17, 17, 16, 0.08);
@@ -83,6 +90,13 @@
   --bubble-in-border: #272c36;
   --bubble-out: #ebebea;
   --bubble-out-ink: #111110;
+
+  --check-list-sent: #7f8794;
+  --check-list-delivered: #b4bcc9;
+  --check-list-read: #48b882;
+  --check-bubble-sent: rgba(17, 17, 16, 0.56);
+  --check-bubble-delivered: rgba(17, 17, 16, 0.78);
+  --check-bubble-read: #1f8a58;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.35);
@@ -794,6 +808,13 @@ textarea:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.nx-conv-you {
+  color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 .nx-unread-badge {
@@ -1170,10 +1191,16 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 5px;
   margin-top: 4px;
   font-family: var(--font-mono);
   font-size: 10.5px;
+}
+
+.nx-msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   opacity: 0.68;
 }
 
@@ -3019,13 +3046,49 @@ textarea:focus-visible {
 }
 
 .nx-read-check {
-  opacity: 0.72;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 1;
   vertical-align: middle;
+  transition: color 180ms ease;
 }
 
-.nx-read-check.read {
-  color: var(--signal-green);
-  opacity: 1;
+.nx-read-check--list.is-sent {
+  color: var(--check-list-sent);
+}
+
+.nx-read-check--list.is-delivered {
+  color: var(--check-list-delivered);
+}
+
+.nx-read-check--list.is-read {
+  color: var(--check-list-read);
+}
+
+.nx-read-check--bubble.is-sent {
+  color: var(--check-bubble-sent);
+}
+
+.nx-read-check--bubble.is-delivered {
+  color: var(--check-bubble-delivered);
+}
+
+.nx-read-check--bubble.is-read {
+  color: var(--check-bubble-read);
+}
+
+.nx-bubble.sticker-bubble .nx-read-check--bubble.is-sent {
+  color: var(--check-list-sent);
+}
+
+.nx-bubble.sticker-bubble .nx-read-check--bubble.is-delivered {
+  color: var(--check-list-delivered);
+}
+
+.nx-bubble.sticker-bubble .nx-read-check--bubble.is-read {
+  color: var(--check-list-read);
 }
 
 .nx-msg-deleted {

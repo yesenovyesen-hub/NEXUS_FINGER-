@@ -86,7 +86,19 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
   const decorate = (c: Conversation) => {
     const messages = store.getMessagesForConversation(c.id);
     const last = [...messages].reverse().find((m) => m.direction !== 'sys');
-    return { ...c, pinnedMessage: store.getMessageById(c.pinnedMessageId || '') || null, pendingTransfer: store.getPendingTransferForConversation(c.id) || null, lastMessagePreview: last?.text || (last?.stickerUrl ? 'Стикер' : last?.attachment ? 'Вложение' : last?.voice ? 'Голосовое сообщение (демо)' : '') };
+    const isPeer = c.channelType === 'direct' || c.channelType === 'group';
+    const lastMessageDirection: 'in' | 'out' | null = last
+      ? (isPeer ? (last.senderUserId === current().id ? 'out' : 'in') : (last.direction === 'out' ? 'out' : 'in'))
+      : null;
+    return {
+      ...c,
+      pinnedMessage: store.getMessageById(c.pinnedMessageId || '') || null,
+      pendingTransfer: store.getPendingTransferForConversation(c.id) || null,
+      lastMessagePreview: last?.deletedAt ? 'Сообщение удалено' : (last?.text || (last?.stickerUrl ? 'Стикер' : last?.attachment ? 'Вложение' : last?.voice ? 'Голосовое сообщение (демо)' : '')),
+      lastMessageDirection,
+      lastMessageDeliveryStatus: last?.deliveryStatus ?? null,
+      lastMessageDeleted: Boolean(last?.deletedAt),
+    };
   };
   const addMessage = (c: Conversation, patch: Partial<Message>) => {
     const message: Message = { id: id('msg'), conversationId: c.id, organizationId: c.organizationId, direction: 'out', text: '', senderUserId: current().id, senderName: current().name, deliveryStatus: 'local_simulated', createdAt: now(), timeLabel: new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), ...patch };
