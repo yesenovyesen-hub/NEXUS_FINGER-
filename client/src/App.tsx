@@ -35,6 +35,7 @@ import {
   Trash2,
   UserCheck,
   Users,
+  Video,
   X,
   Zap,
 } from 'lucide-react';
@@ -44,6 +45,8 @@ import { AuthScreen } from './components/AuthScreen';
 import { GroupManageModal } from './components/GroupManageModal';
 import { UserAvatar } from './components/UserAvatar';
 import { UserDirectoryModal } from './components/UserDirectoryModal';
+import { VideoNotePlayer } from './components/VideoNotePlayer';
+import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -246,6 +249,7 @@ export function App() {
     | { type: 'new_direct_chat' }
     | { type: 'new_user_group' }
     | { type: 'group_manage' }
+    | { type: 'record_video_note' }
     | { type: 'new_contact' }
     | { type: 'new_group' }
     | { type: 'rename_contact' }
@@ -562,7 +566,57 @@ export function App() {
     };
   }, [authReady, user, demoUsers.length]);
 
-  // Open specific conversation when launched from a push notification URL (`/?conv=...`)
+  // Open specific conversation or auto-join group invite link (`/?conv=...` or `/?join=...`)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const joinCode = params.get('join');
+    if (joinCode) {
+      try {
+        sessionStorage.setItem('nexus_pending_join', joinCode);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user || demoUsers.length > 0) return;
+    let pendingJoin = '';
+    try {
+      pendingJoin = sessionStorage.getItem('nexus_pending_join') || '';
+    } catch {
+      pendingJoin = '';
+    }
+    if (!pendingJoin) return;
+    try {
+      sessionStorage.removeItem('nexus_pending_join');
+    } catch {
+      // ignore
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('join')) {
+      params.delete('join');
+      const cleanUrl = params.toString() ? `${window.location.pathname}?${params.toString()}` : window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+    void api
+      .joinGroupByInvite(pendingJoin)
+      .then((res) => {
+        setSection('dialogs');
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === res.conversation.id);
+          return exists ? prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)) : [res.conversation, ...prev];
+        });
+        setActiveConvId(res.conversation.id);
+        setMobileOpen(true);
+        if (activeOrgId) void loadOrgWorkspace(activeOrgId);
+        pushToast(res.joined ? `Вы присоединились к группе «${res.conversation.name}».` : `Открыта группа «${res.conversation.name}».`, 'success');
+      })
+      .catch((err) => {
+        pushToast(err instanceof Error ? err.message : 'Ссылка-приглашение недействительна.', 'amber');
+      });
+  }, [authReady, user, demoUsers.length, activeOrgId, loadOrgWorkspace, pushToast]);
+
   useEffect(() => {
     if (!conversations.length) return;
     const params = new URLSearchParams(window.location.search);
@@ -1057,6 +1111,25 @@ export function App() {
         text: '',
         attachmentId: uploaded.attachment.id,
         replyToMessageId: replyToMsg?.id ?? null,
+      });
+      setMessages((prev) => [...prev, res.message]);
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      setReplyToMsg(null);
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleSendVideoNote = async (file: File, durationSeconds: number) => {
+    if (!activeConv || activeConv.status === 'done' || !activeOrgId) return;
+    setUploadingMedia(true);
+    try {
+      const uploaded = await api.uploadMedia(activeOrgId, file, { durationSeconds, mediaPurpose: 'video_note' });
+      const res = await api.sendMessage(activeConv.id, {
+        text: '',
+        attachmentId: uploaded.attachment.id,
+        replyToMessageId: replyToMsg?.id ?? null,
+        isVideoNote: true,
       });
       setMessages((prev) => [...prev, res.message]);
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
@@ -1611,7 +1684,7 @@ export function App() {
                     >
                       <UserAvatar
                         initials={getInitials(c.name)}
-                        avatarUrl={c.peerAvatarUrl}
+                        avatarUrl={c.avatarUrl || c.peerAvatarUrl}
                         isGroup={c.isGroup}
                         online={Boolean(c.peerOnline)}
                       />
@@ -1811,41 +1884,57 @@ export function App() {
                 <ArrowLeft size={18} />
               </button>
 
-              <UserAvatar
-                initials={getInitials(activeConv.name)}
-                avatarUrl={activeConv.peerAvatarUrl}
-                isGroup={activeConv.isGroup}
-                online={Boolean(activeConv.peerOnline)}
-              />
+              <div
+                className={activeConv.channelType === 'group' ? 'nx-group-head-clickable' : undefined}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}
+                onClick={activeConv.channelType === 'group' ? () => setModal({ type: 'group_manage' }) : undefined}
+                role={activeConv.channelType === 'group' ? 'button' : undefined}
+                title={activeConv.channelType === 'group' ? 'Открыть настройки группы' : undefined}
+              >
+                <UserAvatar
+                  initials={getInitials(activeConv.name)}
+                  avatarUrl={activeConv.avatarUrl || activeConv.peerAvatarUrl}
+                  isGroup={activeConv.isGroup}
+                  online={Boolean(activeConv.peerOnline)}
+                />
 
-              <div className="nx-chat-who">
-                <div className="nx-chat-title-row">
-                  <span className="nx-chat-title">{activeConv.name}</span>
-                  {activeConv.status === 'done' && <span className="nx-chip green">Завершён</span>}
-                </div>
-                <div className="nx-chat-sub">
-                  {typingByConv[activeConv.id] && typingByConv[activeConv.id].until > nowTick ? (
-                    <span className="nx-typing-label">
-                      {activeConv.channelType === 'group'
-                        ? `${typingByConv[activeConv.id].userName} печатает...`
-                        : 'печатает...'}
-                    </span>
-                  ) : activeConv.channelType === 'direct' ? (
-                    [activeConv.peerOnline ? 'в сети' : 'не в сети', activeConv.peerUsername ? `@${activeConv.peerUsername}` : '']
-                      .filter(Boolean)
-                      .join(' · ')
-                  ) : activeConv.channelType === 'group' ? (
-                    `Групповой чат · Участников: ${activeConv.memberCount}`
-                  ) : (
-                    [
-                      activeConv.kind,
-                      activeConv.phone,
-                      activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
-                      `Ответственный: ${activeConv.ownerName}`,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  )}
+                <div className="nx-chat-who">
+                  <div className="nx-chat-title-row">
+                    <span className="nx-chat-title">{activeConv.name}</span>
+                    {activeConv.status === 'done' && <span className="nx-chip green">Завершён</span>}
+                  </div>
+                  <div className="nx-chat-sub">
+                    {typingByConv[activeConv.id] && typingByConv[activeConv.id].until > nowTick ? (
+                      <span className="nx-typing-label">
+                        {activeConv.channelType === 'group'
+                          ? `${typingByConv[activeConv.id].userName} печатает...`
+                          : 'печатает...'}
+                      </span>
+                    ) : activeConv.channelType === 'direct' ? (
+                      [activeConv.peerOnline ? 'в сети' : 'не в сети', activeConv.peerUsername ? `@${activeConv.peerUsername}` : '']
+                        .filter(Boolean)
+                        .join(' · ')
+                    ) : activeConv.channelType === 'group' ? (
+                      [
+                        `Участников: ${activeConv.memberCount}`,
+                        typeof activeConv.onlineCount === 'number' && activeConv.onlineCount > 0
+                          ? `в сети: ${activeConv.onlineCount}`
+                          : '',
+                        activeConv.description || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    ) : (
+                      [
+                        activeConv.kind,
+                        activeConv.phone,
+                        activeConv.isGroup ? `Участников: ${activeConv.memberCount}` : '',
+                        `Ответственный: ${activeConv.ownerName}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -2141,9 +2230,10 @@ export function App() {
                   );
                 }
 
-                const isStickerOnly = Boolean(m.stickerUrl && !m.text && !m.attachment && !m.deletedAt);
+                const isStickerOnly = Boolean((m.stickerUrl || m.videoNote) && !m.text && !m.attachment && !m.deletedAt);
                 const isDeleted = Boolean(m.deletedAt);
                 const isPeerChat = activeConv.channelType === 'direct' || activeConv.channelType === 'group';
+                const showGroupAvatar = activeConv.channelType === 'group' && m.direction === 'in';
 
                 return (
                   <div
@@ -2151,7 +2241,18 @@ export function App() {
                     id={`msg-${m.id}`}
                     className={`nx-msg-row ${m.direction} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
                   >
-                    <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
+                    <div className={showGroupAvatar ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
+                      {showGroupAvatar && (
+                        <div className="nx-group-msg-avatar">
+                          <UserAvatar
+                            initials={m.senderInitials || getInitials(m.senderName || 'УЧ')}
+                            avatarUrl={m.senderAvatarUrl}
+                            size={28}
+                            fontSize={10}
+                          />
+                        </div>
+                      )}
+                      <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
                       onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
                       onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
                       onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
@@ -2180,6 +2281,10 @@ export function App() {
                               <Forward size={11} />
                               <span>Переслано</span>
                             </div>
+                          )}
+
+                          {m.videoNote && (
+                            <VideoNotePlayer url={m.videoNote.url} durationSeconds={m.videoNote.durationSeconds} />
                           )}
 
                           {m.stickerUrl &&
@@ -2255,6 +2360,7 @@ export function App() {
                           )
                         )}
                       </div>
+                    </div>
                     </div>
 
                     {!isDeleted && (
@@ -2610,11 +2716,23 @@ export function App() {
                     />
 
                     {!editingMsg && (
-                      <VoiceRecorderButton
-                        disabled={sendingMsg || uploadingMedia}
-                        onRecorded={handleSendVoiceMessage}
-                        onError={(msg) => pushToast(msg, 'amber')}
-                      />
+                      <>
+                        <button
+                          type="button"
+                          className="nx-btn nx-btn-ghost nx-btn-icon"
+                          disabled={sendingMsg || uploadingMedia}
+                          onClick={() => setModal({ type: 'record_video_note' })}
+                          title="Записать видеокружок (до 60 сек)"
+                          aria-label="Записать видеокружок"
+                        >
+                          <Video size={17} />
+                        </button>
+                        <VoiceRecorderButton
+                          disabled={sendingMsg || uploadingMedia}
+                          onRecorded={handleSendVoiceMessage}
+                          onError={(msg) => pushToast(msg, 'amber')}
+                        />
+                      </>
                     )}
 
                     <button
@@ -3040,14 +3158,37 @@ export function App() {
         />
       )}
 
+      {modal?.type === 'record_video_note' && activeConv && (
+        <VideoNoteRecorderModal
+          onClose={() => setModal(null)}
+          onRecorded={handleSendVideoNote}
+        />
+      )}
+
       {modal?.type === 'group_manage' && activeConv && activeConv.channelType === 'group' && (
         <GroupManageModal
           conversation={activeConv}
+          currentUserId={user.id}
           onClose={() => setModal(null)}
+          onNotify={pushToast}
           onUpdated={(updatedConv) => {
             setConversations((prev) => prev.map((c) => (c.id === updatedConv.id ? { ...c, ...updatedConv } : c)));
             if (activeOrgId) void loadOrgWorkspace(activeOrgId);
             void loadConversationMessages(updatedConv.id, false);
+          }}
+          onOpenDirect={async (targetUserId) => {
+            try {
+              const res = await api.createDirectChat(targetUserId, activeOrgId || undefined);
+              setSection('dialogs');
+              setConversations((prev) => {
+                const exists = prev.some((c) => c.id === res.conversation.id);
+                return exists ? prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)) : [res.conversation, ...prev];
+              });
+              setActiveConvId(res.conversation.id);
+              setMobileOpen(true);
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Не удалось открыть личный чат.', 'error');
+            }
           }}
           onLeft={() => {
             setConversations((prev) => prev.filter((c) => c.id !== activeConv.id));

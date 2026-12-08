@@ -171,20 +171,39 @@ export function createNexusApp(deps: {
       }
     }
 
+    const onlineCount =
+      conv.channelType === 'group' && Array.isArray(conv.participantIds)
+        ? conv.participantIds.filter((uid) => hub.isUserOnline(uid)).length
+        : undefined;
+
     return {
       ...conv,
       unreadCount,
       ...(conv.channelType === 'group' && Array.isArray(conv.participantIds)
-        ? { memberCount: conv.participantIds.length }
+        ? {
+            memberCount: conv.participantIds.length,
+            onlineCount,
+            adminUserIds: conv.adminUserIds || [],
+            avatarUrl: conv.avatarUrl ?? null,
+            description: conv.description ?? '',
+          }
         : {}),
     };
   };
 
   const serializeMessageForUser = <T extends Message>(msg: T, conv: Conversation, viewerUserId: string): T => {
     if ((conv.channelType === 'direct' || conv.channelType === 'group') && msg.direction !== 'sys') {
+      const sender = msg.senderUserId ? store.getUserById(msg.senderUserId) : undefined;
       return {
         ...msg,
         direction: msg.senderUserId === viewerUserId ? 'out' : 'in',
+        ...(conv.channelType === 'group' && sender
+          ? {
+              senderName: sender.name,
+              senderAvatarUrl: sender.avatarUrl ?? null,
+              senderInitials: sender.avatarInitials,
+            }
+          : {}),
       };
     }
     return msg;
@@ -651,6 +670,7 @@ export function createNexusApp(deps: {
   app.post('/api/chats/group', requireAuth, async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       name: z.string().trim().min(2, 'Название группы минимум 2 символа.').max(80),
+      description: z.string().trim().max(300).optional(),
       memberUserIds: z.array(z.string().min(1)).min(1, 'Добавьте хотя бы одного участника.').max(100),
       organizationId: z.string().min(1).optional(),
     });
@@ -717,6 +737,10 @@ export function createNexusApp(deps: {
       channelType: 'group',
       directKey: null,
       participantIds,
+      adminUserIds: [me.id],
+      avatarUrl: null,
+      description: parsed.data.description || '',
+      inviteCode: crypto.randomBytes(6).toString('hex'),
       unreadByUser,
       isGroup: true,
       memberCount: participantIds.length,
@@ -751,6 +775,9 @@ export function createNexusApp(deps: {
   });
 
   // Group Chat Participant Management
+  const isGroupManager = (conv: Conversation, userId: string) =>
+    conv.ownerUserId === userId || (Array.isArray(conv.adminUserIds) && conv.adminUserIds.includes(userId));
+
   app.get('/api/chats/:id/participants', requireAuth, (req: AuthenticatedRequest, res) => {
     const conv = store.getConversationById(req.params.id);
     if (!conv || !store.hasConversationAccess(conv, req.user!.id)) {
@@ -758,6 +785,7 @@ export function createNexusApp(deps: {
       return;
     }
     const ids = Array.isArray(conv.participantIds) ? conv.participantIds : [];
+    const admins = new Set(conv.adminUserIds || []);
     const participants = ids
       .map((uid) => store.getUserById(uid))
       .filter((u): u is NonNullable<typeof u> => Boolean(u))
@@ -769,8 +797,223 @@ export function createNexusApp(deps: {
         avatarUrl: u.avatarUrl ?? null,
         online: hub.isUserOnline(u.id),
         isOwner: u.id === conv.ownerUserId,
+        isAdmin: u.id === conv.ownerUserId || admins.has(u.id),
       }));
-    res.json({ participants });
+    res.json({
+      participants,
+      canManage: isGroupManager(conv, req.user!.id),
+      isOwner: conv.ownerUserId === req.user!.id,
+      inviteCode: conv.inviteCode ?? null,
+    });
+  });
+
+  app.post('/api/chats/:id/avatar', requireAuth, upload.single('file'), async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Выберите изображение для аватара группы.' });
+      return;
+    }
+    const baseMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_IMAGE_MIME.has(baseMime) || baseMime === 'image/svg+xml') {
+      res.status(400).json({ error: 'Поддерживаются только PNG, JPEG, WebP или GIF.' });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Размер фото группы не должен превышать 5 МБ.' });
+      return;
+    }
+
+    const ext = path.extname(file.originalname) || '.png';
+    const stored = await storage.put(file.buffer, ext, baseMime);
+    const mediaId = `med_${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    store.addMedia({
+      id: mediaId,
+      organizationId: conv.organizationId,
+      uploadedByUserId: req.user!.id,
+      kind: 'image',
+      fileName: `group-avatar-${conv.id}${ext}`,
+      mimeType: baseMime,
+      sizeBytes: stored.sizeBytes,
+      storageDriver: stored.storageDriver,
+      storageKey: stored.storageKey,
+      url: `/api/media/${mediaId}`,
+      createdAt: nowIso,
+    });
+
+    const updated = store.updateConversation(conv.id, { avatarUrl: `/api/media/${mediaId}` });
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${req.user!.name} обновил(а) фото группы`,
+      createdAt: nowIso,
+      timeLabel: nowTimeLabel(),
+    });
+    await store.flush();
+
+    broadcastConversationEvent(updated || conv, 'conversation:updated', { conversationId: conv.id });
+    res.status(201).json({ conversation: serializeConversationForUser(updated || conv, req.user!.id) });
+  });
+
+  app.delete('/api/chats/:id/participants/:userId', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    if (!isGroupManager(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Исключать участников могут только создатель или администраторы группы.' });
+      return;
+    }
+    const targetId = req.params.userId;
+    if (targetId === conv.ownerUserId) {
+      res.status(400).json({ error: 'Нельзя исключить создателя группы.' });
+      return;
+    }
+    const prevIds = conv.participantIds || [];
+    if (!prevIds.includes(targetId)) {
+      res.status(404).json({ error: 'Участник не найден в группе.' });
+      return;
+    }
+    const targetUser = store.getUserById(targetId);
+    const nextIds = prevIds.filter((uid) => uid !== targetId);
+    const nextAdmins = (conv.adminUserIds || []).filter((uid) => uid !== targetId);
+    const nextUnread = { ...(conv.unreadByUser || {}) };
+    delete nextUnread[targetId];
+
+    const updated = store.updateConversation(conv.id, {
+      participantIds: nextIds,
+      adminUserIds: nextAdmins,
+      memberCount: nextIds.length,
+      unreadByUser: nextUnread,
+    });
+    const nowIso = new Date().toISOString();
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${req.user!.name} исключил(а) ${targetUser?.name || 'участника'} из группы`,
+      createdAt: nowIso,
+      timeLabel: nowTimeLabel(),
+    });
+    await store.flush();
+
+    hub.broadcastToUsers(prevIds, 'conversation:updated', { conversationId: conv.id }, conv.organizationId);
+    res.json({ conversation: serializeConversationForUser(updated || conv, req.user!.id), removedUserId: targetId });
+  });
+
+  app.patch('/api/chats/:id/participants/:userId/role', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    if (conv.ownerUserId !== req.user!.id) {
+      res.status(403).json({ error: 'Назначать администраторов может только создатель группы.' });
+      return;
+    }
+    const targetId = req.params.userId;
+    if (targetId === conv.ownerUserId || !(conv.participantIds || []).includes(targetId)) {
+      res.status(400).json({ error: 'Нельзя изменить роль этого участника.' });
+      return;
+    }
+    const isAdmin = Boolean(req.body?.isAdmin);
+    const admins = new Set(conv.adminUserIds || [conv.ownerUserId]);
+    if (isAdmin) admins.add(targetId);
+    else admins.delete(targetId);
+
+    const updated = store.updateConversation(conv.id, { adminUserIds: [...admins] });
+    const targetUser = store.getUserById(targetId);
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: isAdmin
+        ? `${targetUser?.name || 'Участник'} назначен(а) администратором группы`
+        : `${targetUser?.name || 'Участник'} снят(а) с роли администратора`,
+      createdAt: new Date().toISOString(),
+      timeLabel: nowTimeLabel(),
+    });
+    await store.flush();
+
+    broadcastConversationEvent(updated || conv, 'conversation:updated', { conversationId: conv.id });
+    res.json({ conversation: serializeConversationForUser(updated || conv, req.user!.id), isAdmin });
+  });
+
+  app.post('/api/chats/:id/invite-link', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getConversationById(req.params.id);
+    if (!conv || conv.channelType !== 'group' || !store.hasConversationAccess(conv, req.user!.id)) {
+      res.status(404).json({ error: 'Групповой чат не найден или нет доступа.' });
+      return;
+    }
+    const forceRotate = Boolean(req.body?.rotate);
+    if (forceRotate && !isGroupManager(conv, req.user!.id)) {
+      res.status(403).json({ error: 'Обновлять ссылку-приглашение могут только админы группы.' });
+      return;
+    }
+    const inviteCode = forceRotate || !conv.inviteCode ? crypto.randomBytes(6).toString('hex') : conv.inviteCode;
+    if (inviteCode !== conv.inviteCode) {
+      store.updateConversation(conv.id, { inviteCode });
+      await store.flush();
+    }
+    res.json({ inviteCode });
+  });
+
+  app.post('/api/chats/join/:inviteCode', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const conv = store.getGroupByInviteCode(req.params.inviteCode);
+    if (!conv) {
+      res.status(404).json({ error: 'Ссылка-приглашение недействительна или устарела.' });
+      return;
+    }
+    const me = req.user!;
+    const nowIso = new Date().toISOString();
+    if (!store.getMembership(conv.organizationId, me.id)) {
+      store.addMembership({
+        id: `mem_${crypto.randomUUID().slice(0, 10)}`,
+        organizationId: conv.organizationId,
+        userId: me.id,
+        role: 'employee',
+        createdAt: nowIso,
+      });
+    }
+    const prevIds = conv.participantIds || [];
+    if (prevIds.includes(me.id)) {
+      res.json({ conversation: serializeConversationForUser(conv, me.id), joined: false });
+      return;
+    }
+    const nextIds = [...prevIds, me.id];
+    const nextUnread = { ...(conv.unreadByUser || {}), [me.id]: 0 };
+    const updated = store.updateConversation(conv.id, {
+      participantIds: nextIds,
+      memberCount: nextIds.length,
+      unreadByUser: nextUnread,
+    });
+    store.addMessage({
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      conversationId: conv.id,
+      organizationId: conv.organizationId,
+      direction: 'sys',
+      systemType: 'info',
+      text: `${me.name} присоединился(лась) к группе по ссылке`,
+      createdAt: nowIso,
+      timeLabel: nowTimeLabel(),
+    });
+    await store.flush();
+
+    hub.broadcastToUsers(nextIds, 'conversation:updated', { conversationId: conv.id }, conv.organizationId);
+    res.status(201).json({ conversation: serializeConversationForUser(updated || conv, me.id), joined: true });
   });
 
   app.post('/api/chats/:id/participants', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -1130,13 +1373,15 @@ export function createNexusApp(deps: {
 
       let previewText = '';
       if (lastNonSys) {
-        if (lastNonSys.voice) previewText = 'Голосовое сообщение';
+        if (lastNonSys.deletedAt) previewText = 'Сообщение удалено';
+        else if (lastNonSys.videoNote) previewText = 'Видеокружок';
+        else if (lastNonSys.voice) previewText = 'Голосовое сообщение';
         else if (lastNonSys.stickerUrl) previewText = 'Стикер';
         else if (lastNonSys.attachment?.kind === 'video') previewText = 'Видео';
         else if (lastNonSys.attachment?.kind === 'image') previewText = 'Фото';
         else if (lastNonSys.attachment?.kind === 'document') previewText = `Файл: ${lastNonSys.attachment.fileName}`;
         else previewText = lastNonSys.text;
-        if (c.channelType === 'group' && lastNonSys.senderName) {
+        if (c.channelType === 'group' && lastNonSys.senderName && !lastNonSys.deletedAt) {
           previewText = `${lastNonSys.senderName}: ${previewText}`;
         }
       }
@@ -1311,6 +1556,7 @@ export function createNexusApp(deps: {
       attachmentId: z.string().optional().nullable(),
       stickerId: z.string().optional().nullable(),
       replyToMessageId: z.string().optional().nullable(),
+      isVideoNote: z.boolean().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -1328,15 +1574,17 @@ export function createNexusApp(deps: {
       if (targetMsg && targetMsg.conversationId === conv.id && targetMsg.direction !== 'sys' && !targetMsg.deletedAt) {
         const preview = targetMsg.text
           ? targetMsg.text.slice(0, 120)
-          : targetMsg.voice
-            ? 'Голосовое сообщение'
-            : targetMsg.stickerUrl
-              ? 'Стикер'
-              : targetMsg.attachment?.kind === 'image'
-                ? 'Фото'
-                : targetMsg.attachment?.kind === 'video'
-                  ? 'Видео'
-                  : targetMsg.attachment?.fileName || 'Вложение';
+          : targetMsg.videoNote
+            ? 'Видеокружок'
+            : targetMsg.voice
+              ? 'Голосовое сообщение'
+              : targetMsg.stickerUrl
+                ? 'Стикер'
+                : targetMsg.attachment?.kind === 'image'
+                  ? 'Фото'
+                  : targetMsg.attachment?.kind === 'video'
+                    ? 'Видео'
+                    : targetMsg.attachment?.fileName || 'Вложение';
         replyTo = {
           id: targetMsg.id,
           senderName: targetMsg.senderName || (targetMsg.direction === 'in' ? conv.name : 'Собеседник'),
@@ -1383,10 +1631,18 @@ export function createNexusApp(deps: {
     const nowIso = new Date().toISOString();
     const timeLabel = nowTimeLabel();
     const isVoiceAttachment = attachment?.kind === 'voice';
+    const isVideoNoteAttachment = Boolean((parsed.data.isVideoNote || attachment?.isVideoNote) && attachment?.kind === 'video');
     const voicePayload = isVoiceAttachment && attachment
       ? {
           durationSeconds: Math.max(1, Math.round(attachment.durationSeconds || 1)),
           url: attachment.url,
+        }
+      : null;
+    const videoNotePayload = isVideoNoteAttachment && attachment
+      ? {
+          durationSeconds: Math.max(1, Math.round(attachment.durationSeconds || 1)),
+          url: attachment.url,
+          mimeType: attachment.mimeType,
         }
       : null;
 
@@ -1399,8 +1655,9 @@ export function createNexusApp(deps: {
       senderName: req.user!.name,
       text,
       replyTo,
-      attachment: isVoiceAttachment ? null : attachment,
+      attachment: isVoiceAttachment || isVideoNoteAttachment ? null : attachment,
       voice: voicePayload,
+      videoNote: videoNotePayload,
       stickerId: sticker?.id ?? null,
       stickerUrl: sticker?.url ?? null,
       stickerAnimated: sticker?.isAnimated ?? false,
@@ -1449,17 +1706,19 @@ export function createNexusApp(deps: {
           conv.channelType === 'group' ? `${conv.name} · ${req.user!.name}` : req.user!.name;
         const pushBody = text
           ? text.slice(0, 180)
-          : voicePayload
-            ? `Голосовое сообщение (${voicePayload.durationSeconds}с)`
-            : sticker
-              ? `Стикер: ${sticker.name}`
-              : attachment?.kind === 'image'
-                ? 'Фото'
-                : attachment?.kind === 'video'
-                  ? 'Видео'
-                  : attachment?.kind === 'document'
-                    ? `Файл: ${attachment.fileName}`
-                    : 'Новое сообщение';
+          : videoNotePayload
+            ? `Видеокружок (${videoNotePayload.durationSeconds}с)`
+            : voicePayload
+              ? `Голосовое сообщение (${voicePayload.durationSeconds}с)`
+              : sticker
+                ? `Стикер: ${sticker.name}`
+                : attachment?.kind === 'image'
+                  ? 'Фото'
+                  : attachment?.kind === 'video'
+                    ? 'Видео'
+                    : attachment?.kind === 'document'
+                      ? `Файл: ${attachment.fileName}`
+                      : 'Новое сообщение';
         void webPush.sendToUsers(recipientIds, {
           title: pushTitle,
           body: pushBody,
@@ -1531,6 +1790,7 @@ export function createNexusApp(deps: {
       text: '',
       attachment: null,
       voice: null,
+      videoNote: null,
       stickerId: null,
       stickerUrl: null,
       deletedAt: new Date().toISOString(),
@@ -1659,6 +1919,7 @@ export function createNexusApp(deps: {
     }
     const schema = z.object({
       name: z.string().trim().min(1).max(100).optional(),
+      description: z.string().trim().max(300).optional(),
       phone: z.string().trim().max(40).optional(),
       kind: z.string().trim().max(40).optional(),
       tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
@@ -1860,6 +2121,9 @@ export function createNexusApp(deps: {
       return;
     }
 
+    const isVideoNoteUpload =
+      req.body?.mediaPurpose === 'video_note' || req.body?.isVideoNote === '1' || req.body?.isVideoNote === 'true';
+
     let durationSeconds: number | null = null;
     if (kind === 'voice') {
       const clientDuration = req.body?.durationSeconds ? Number(req.body.durationSeconds) : null;
@@ -1867,23 +2131,26 @@ export function createNexusApp(deps: {
         ? Math.min(300, Number(clientDuration.toFixed(1)))
         : 1;
     } else if (kind === 'video') {
+      const maxAllowedSeconds = isVideoNoteUpload ? 60 : MAX_VIDEO_SECONDS;
       const parsedFromBinary = parseVideoDurationSeconds(file.buffer, mime);
       const clientDuration = req.body?.durationSeconds ? Number(req.body.durationSeconds) : null;
       durationSeconds = parsedFromBinary ?? (clientDuration && Number.isFinite(clientDuration) ? Number(clientDuration.toFixed(2)) : null);
 
       if (durationSeconds === null || durationSeconds <= 0) {
         res.status(400).json({
-          error: 'Не удалось определить длительность видео. Загрузите корректный MP4 или WebM файл до 20 секунд.',
+          error: isVideoNoteUpload
+            ? 'Не удалось определить длительность видеокружка.'
+            : 'Не удалось определить длительность видео. Загрузите корректный MP4 или WebM файл до 20 секунд.',
         });
         return;
       }
 
-      // Enforce authoritative 20-second ceiling — reject, never truncate!
-      if (durationSeconds > MAX_VIDEO_SECONDS) {
+      // Enforce authoritative ceiling — reject, never truncate!
+      if (durationSeconds > maxAllowedSeconds) {
         res.status(400).json({
-          error: `Видео длится ${Math.ceil(durationSeconds)} сек и превышает допустимый лимит ${MAX_VIDEO_SECONDS} секунд.`,
+          error: `Видео длится ${Math.ceil(durationSeconds)} сек и превышает допустимый лимит ${maxAllowedSeconds} секунд.`,
           code: 'VIDEO_DURATION_EXCEEDED',
-          maxSeconds: MAX_VIDEO_SECONDS,
+          maxSeconds: maxAllowedSeconds,
           actualSeconds: durationSeconds,
         });
         return;
@@ -1913,6 +2180,7 @@ export function createNexusApp(deps: {
       storageKey: stored.storageKey,
       url: `/api/media/${mediaId}`,
       thumbnailUrl,
+      ...(kind === 'video' && isVideoNoteUpload ? { isVideoNote: true } : {}),
       createdAt: new Date().toISOString(),
     };
 

@@ -132,6 +132,18 @@ export class CoreStore {
     return this.state.conversations.find((c) => c.directKey === directKey);
   }
 
+  getGroupByInviteCode(code: string): Conversation | undefined {
+    const clean = code.trim();
+    if (!clean) return undefined;
+    return this.state.conversations.find((c) => c.channelType === 'group' && c.inviteCode === clean);
+  }
+
+  getConversationByInviteCode(code: string): Conversation | undefined {
+    const clean = code.trim();
+    if (!clean) return undefined;
+    return this.state.conversations.find((c) => c.channelType === 'group' && c.inviteCode === clean);
+  }
+
   getPeerUserIdsForUser(userId: string): string[] {
     const peers = new Set<string>();
     for (const c of this.state.conversations) {

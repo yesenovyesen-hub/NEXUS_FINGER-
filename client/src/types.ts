@@ -37,6 +37,7 @@ export interface ChatParticipant {
   avatarUrl?: string | null;
   online: boolean;
   isOwner: boolean;
+  isAdmin?: boolean;
 }
 
 export interface OrgMember {
@@ -100,6 +101,9 @@ export interface Message {
   stickerAnimated?: boolean;
   stickerMimeType?: string | null;
   voice?: { durationSeconds: number; url?: string | null } | null;
+  videoNote?: { durationSeconds: number; url: string; mimeType?: string } | null;
+  senderAvatarUrl?: string | null;
+  senderInitials?: string | null;
   forwarded?: boolean;
   pinned?: boolean;
   deliveryStatus?: 'local_simulated' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
@@ -148,6 +152,11 @@ export interface Conversation {
   kind: string;
   channelType?: 'workspace' | 'direct' | 'group';
   participantIds?: string[];
+  adminUserIds?: string[];
+  avatarUrl?: string | null;
+  description?: string;
+  inviteCode?: string | null;
+  onlineCount?: number;
   peerUserId?: string;
   peerUsername?: string | null;
   peerAvatarUrl?: string | null;

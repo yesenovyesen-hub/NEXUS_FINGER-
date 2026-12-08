@@ -436,19 +436,63 @@ describe('NEXUS 2.0 Backend API', () => {
     expect(deleted.status).toBe(200);
     expect(deleted.body.message.deletedAt).toBeTruthy();
 
-    // Group creation + participant management + leave
+    // Group creation + invite link + join + admin role + video note + remove + leave
     const grp = await request(ctx.app)
       .post('/api/chats/group')
       .set('Authorization', `Bearer ${tokenA}`)
-      .send({ name: 'Проект NEXUS', memberUserIds: [regB.body.user.id] });
+      .send({ name: 'Проект NEXUS', description: 'Обсуждение релиза', memberUserIds: [regB.body.user.id] });
     expect(grp.status).toBe(201);
     const grpId = grp.body.conversation.id as string;
+    expect(grp.body.conversation.description).toBe('Обсуждение релиза');
 
     const membersRes = await request(ctx.app)
       .get(`/api/chats/${grpId}/participants`)
       .set('Authorization', `Bearer ${tokenA}`);
     expect(membersRes.status).toBe(200);
     expect(membersRes.body.participants).toHaveLength(2);
+
+    const inviteRes = await request(ctx.app)
+      .post(`/api/chats/${grpId}/invite-link`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({});
+    expect(inviteRes.status).toBe(200);
+    expect(inviteRes.body.inviteCode).toBeTruthy();
+
+    // Dana joins group via invite link
+    const joinRes = await request(ctx.app)
+      .post(`/api/chats/join/${inviteRes.body.inviteCode}`)
+      .set('Authorization', `Bearer ${danaToken}`);
+    expect(joinRes.status).toBe(201);
+    expect(joinRes.body.joined).toBe(true);
+
+    // Owner promotes Timur to admin, then admin removes Dana
+    const promoteRes = await request(ctx.app)
+      .patch(`/api/chats/${grpId}/participants/${regB.body.user.id}/role`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ isAdmin: true });
+    expect(promoteRes.status).toBe(200);
+    expect(promoteRes.body.isAdmin).toBe(true);
+
+    const videoNoteUp = await request(ctx.app)
+      .post('/api/organizations/org_college/media')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .field('durationSeconds', '5')
+      .field('mediaPurpose', 'video_note')
+      .attach('file', makeSyntheticMp4WithDuration(5), { filename: 'circle.mp4', contentType: 'video/mp4' });
+    expect(videoNoteUp.status).toBe(201);
+
+    const videoNoteSent = await request(ctx.app)
+      .post(`/api/conversations/${grpId}/messages`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ text: '', attachmentId: videoNoteUp.body.attachment.id, isVideoNote: true });
+    expect(videoNoteSent.status).toBe(201);
+    expect(videoNoteSent.body.message.videoNote.durationSeconds).toBe(5);
+
+    // Admin can remove a member from the group
+    const kickRes = await request(ctx.app)
+      .delete(`/api/chats/${grpId}/participants/u_dana`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(kickRes.status).toBe(200);
 
     const leaveRes = await request(ctx.app)
       .post(`/api/chats/${grpId}/leave`)

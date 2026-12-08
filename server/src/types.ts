@@ -81,6 +81,7 @@ export interface MediaAttachment {
   storageKey: string;
   url: string;
   thumbnailUrl?: string | null;
+  isVideoNote?: boolean;
   createdAt: string;
 }
 
@@ -111,6 +112,13 @@ export interface Message {
     durationSeconds: number;
     url?: string | null;
   } | null;
+  videoNote?: {
+    durationSeconds: number;
+    url: string;
+    mimeType?: string;
+  } | null;
+  senderAvatarUrl?: string | null;
+  senderInitials?: string | null;
   forwarded?: boolean;
   pinned?: boolean;
   deliveryStatus?: 'local_simulated' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
@@ -138,7 +146,11 @@ export interface Conversation {
   channelType?: ConversationChannelType;
   directKey?: string | null;
   participantIds?: string[];
+  adminUserIds?: string[];
   unreadByUser?: Record<string, number>;
+  avatarUrl?: string | null;
+  description?: string;
+  inviteCode?: string | null;
   isGroup: boolean;
   memberCount: number;
   status: ConversationStatus;

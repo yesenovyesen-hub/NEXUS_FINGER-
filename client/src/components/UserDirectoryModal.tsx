@@ -23,6 +23,7 @@ export const UserDirectoryModal: React.FC<UserDirectoryModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [groupName, setGroupName] = useState('');
+  const [groupDescription, setGroupDescription] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
@@ -76,7 +77,7 @@ export const UserDirectoryModal: React.FC<UserDirectoryModalProps> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await api.createGroupChat(groupName.trim(), selectedIds, organizationId);
+      const res = await api.createGroupChat(groupName.trim(), selectedIds, organizationId, groupDescription.trim() || undefined);
       onSelectConversation(res.conversation);
       onClose();
     } catch (err) {
@@ -106,17 +107,30 @@ export const UserDirectoryModal: React.FC<UserDirectoryModalProps> = ({
         {error && <div className="nx-alert nx-alert-red">{error}</div>}
 
         {mode === 'group' && (
-          <div className="nx-field">
-            <label htmlFor="nx-group-name">Название группы</label>
-            <input
-              id="nx-group-name"
-              className="nx-input"
-              placeholder="Например: Команда проекта"
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-              autoFocus
-            />
-          </div>
+          <>
+            <div className="nx-field">
+              <label htmlFor="nx-group-name">Название группы</label>
+              <input
+                id="nx-group-name"
+                className="nx-input"
+                placeholder="Например: Команда проекта"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="nx-field">
+              <label htmlFor="nx-group-desc">Описание (необязательно)</label>
+              <input
+                id="nx-group-desc"
+                className="nx-input"
+                placeholder="О чём этот чат..."
+                value={groupDescription}
+                onChange={(e) => setGroupDescription(e.target.value)}
+                maxLength={300}
+              />
+            </div>
+          </>
         )}
 
         <div className="nx-search-box">

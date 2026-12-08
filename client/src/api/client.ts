@@ -124,12 +124,46 @@ export const api = {
   },
 
   getChatParticipants: (conversationId: string) =>
-    apiRequest<{ participants: ChatParticipant[] }>(`/api/chats/${conversationId}/participants`),
+    apiRequest<{ participants: ChatParticipant[]; canManage: boolean; isOwner: boolean; inviteCode: string | null }>(
+      `/api/chats/${conversationId}/participants`
+    ),
+
+  uploadGroupAvatar: (conversationId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiRequest<{ conversation: Conversation }>(`/api/chats/${conversationId}/avatar`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
 
   addChatParticipants: (conversationId: string, userIds: string[]) =>
     apiRequest<{ conversation: Conversation; addedCount: number }>(`/api/chats/${conversationId}/participants`, {
       method: 'POST',
       body: JSON.stringify({ userIds }),
+    }),
+
+  removeGroupParticipant: (conversationId: string, userId: string) =>
+    apiRequest<{ conversation: Conversation; removedUserId: string }>(
+      `/api/chats/${conversationId}/participants/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    ),
+
+  setGroupParticipantRole: (conversationId: string, userId: string, isAdmin: boolean) =>
+    apiRequest<{ conversation: Conversation; isAdmin: boolean }>(
+      `/api/chats/${conversationId}/participants/${encodeURIComponent(userId)}/role`,
+      { method: 'PATCH', body: JSON.stringify({ isAdmin }) }
+    ),
+
+  getGroupInviteLink: (conversationId: string, rotate = false) =>
+    apiRequest<{ inviteCode: string }>(`/api/chats/${conversationId}/invite-link`, {
+      method: 'POST',
+      body: JSON.stringify({ rotate }),
+    }),
+
+  joinGroupByInvite: (inviteCode: string) =>
+    apiRequest<{ conversation: Conversation; joined: boolean }>(`/api/chats/join/${encodeURIComponent(inviteCode)}`, {
+      method: 'POST',
     }),
 
   leaveGroupChat: (conversationId: string) =>
@@ -168,10 +202,15 @@ export const api = {
       body: JSON.stringify({ targetUserId, ...(organizationId ? { organizationId } : {}) }),
     }),
 
-  createGroupChat: (name: string, memberUserIds: string[], organizationId?: string) =>
+  createGroupChat: (name: string, memberUserIds: string[], organizationId?: string, description?: string) =>
     apiRequest<{ conversation: Conversation }>('/api/chats/group', {
       method: 'POST',
-      body: JSON.stringify({ name, memberUserIds, ...(organizationId ? { organizationId } : {}) }),
+      body: JSON.stringify({
+        name,
+        memberUserIds,
+        ...(organizationId ? { organizationId } : {}),
+        ...(description ? { description } : {}),
+      }),
     }),
 
   // Web Push Notifications
@@ -266,7 +305,13 @@ export const api = {
 
   sendMessage: (
     convId: string,
-    payload: { text?: string; attachmentId?: string | null; stickerId?: string | null; replyToMessageId?: string | null }
+    payload: {
+      text?: string;
+      attachmentId?: string | null;
+      stickerId?: string | null;
+      replyToMessageId?: string | null;
+      isVideoNote?: boolean;
+    }
   ) =>
     apiRequest<{ message: Message; conversation: Conversation }>(`/api/conversations/${convId}/messages`, {
       method: 'POST',
@@ -302,7 +347,7 @@ export const api = {
 
   updateConversation: (
     convId: string,
-    payload: Partial<{ name: string; phone: string; kind: string; tags: string[]; reminderDueAt: number | null }>
+    payload: Partial<{ name: string; description: string; phone: string; kind: string; tags: string[]; reminderDueAt: number | null }>
   ) =>
     apiRequest<{ conversation: Conversation }>(`/api/conversations/${convId}`, {
       method: 'PATCH',
@@ -343,11 +388,16 @@ export const api = {
     apiRequest<{ audit: TransferAuditRecord[] }>(`/api/conversations/${convId}/transfer-audit`),
 
   // Media
-  uploadMedia: (orgId: string, file: File, extra?: { durationSeconds?: number; thumbnailDataUrl?: string }) => {
+  uploadMedia: (
+    orgId: string,
+    file: File,
+    extra?: { durationSeconds?: number; thumbnailDataUrl?: string; mediaPurpose?: 'video_note' }
+  ) => {
     const fd = new FormData();
     fd.append('file', file);
     if (extra?.durationSeconds !== undefined) fd.append('durationSeconds', String(extra.durationSeconds));
     if (extra?.thumbnailDataUrl) fd.append('thumbnailDataUrl', extra.thumbnailDataUrl);
+    if (extra?.mediaPurpose) fd.append('mediaPurpose', extra.mediaPurpose);
     return apiRequest<{ attachment: MediaAttachment }>(`/api/organizations/${orgId}/media`, {
       method: 'POST',
       body: fd,
