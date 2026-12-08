@@ -328,13 +328,14 @@ export function App() {
     }
   }, []);
 
-  // 1-second timer for transfer countdowns & voice demo player
+  // 1-second timer for transfer countdowns & typing indicators (only active while signed in)
   useEffect(() => {
+    if (!user) return;
     const id = window.setInterval(() => {
       setNowTick(Date.now());
     }, 500);
     return () => window.clearInterval(id);
-  }, []);
+  }, [user]);
 
   // Load stickers for authenticated user
   const loadStickers = useCallback(async () => {
@@ -1389,7 +1390,7 @@ export function App() {
   }
 
   if (needsAuth) {
-    return <AuthScreen onAuthenticated={() => bootstrapSession()} />;
+    return <AuthScreen onAuthenticated={bootstrapSession} />;
   }
 
   if (bootError || !user) {

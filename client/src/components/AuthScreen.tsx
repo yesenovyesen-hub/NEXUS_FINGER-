@@ -76,6 +76,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [busy, setBusy] = useState(false);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
   const googleBtnRef = useRef<HTMLDivElement>(null);
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
 
   useEffect(() => {
     let cancelled = false;
@@ -117,7 +119,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               .loginWithGoogle(resp.credential)
               .then(async (authRes) => {
                 setStoredToken(authRes.token);
-                await onAuthenticated();
+                await onAuthenticatedRef.current();
               })
               .catch((err) => {
                 setError(err instanceof Error ? err.message : 'Не удалось войти через Google.');
@@ -145,7 +147,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     return () => {
       cancelled = true;
     };
-  }, [googleClientId, onAuthenticated]);
+  }, [googleClientId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
