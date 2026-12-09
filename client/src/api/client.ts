@@ -15,8 +15,10 @@ import type {
   Sticker,
   StickerPack,
   SupportAskResult,
+  SupportFeedbackResult,
   SupportHistoryItem,
   SupportStatus,
+  SupportStoredMessage,
   ThemePreference,
   TransferAuditRecord,
   TransferRequest,
@@ -518,8 +520,17 @@ export const api = {
   // AI Technical Support
   getSupportStatus: () => apiRequest<SupportStatus>('/api/support/status'),
 
-  askSupport: (payload: { question: string; history?: SupportHistoryItem[]; escalate?: boolean }) =>
+  getSupportHistory: (sessionId: string) =>
+    apiRequest<{ messages: SupportStoredMessage[] }>(`/api/support/history?sessionId=${encodeURIComponent(sessionId)}`),
+
+  askSupport: (payload: { sessionId?: string; question: string; history?: SupportHistoryItem[]; escalate?: boolean }) =>
     apiRequest<SupportAskResult>('/api/support/ask', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  sendSupportFeedback: (payload: { ticketId: string; helpful: boolean }) =>
+    apiRequest<SupportFeedbackResult>('/api/support/feedback', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

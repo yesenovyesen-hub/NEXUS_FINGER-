@@ -335,16 +335,28 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
     }
   } else if (parts[0] === 'support') {
     if (parts[1] === 'status' && method === 'GET') {
-      result = { aiMode: 'faq_fallback', model: 'demo-faq-v1', telegramConfigured: false };
+      result = { aiMode: 'faq_fallback', model: 'demo-faq-v1', telegramConfigured: false, operatorCount: 0 };
+    } else if (parts[1] === 'history' && method === 'GET') {
+      result = { messages: [] };
+    } else if (parts[1] === 'feedback' && method === 'POST') {
+      result = {
+        ticketId: String(body.ticketId || 'SUP-DEMO00'),
+        helpful: Boolean(body.helpful),
+        escalatedToTelegram: !body.helpful,
+        telegramSent: false,
+        message: body.helpful ? 'Спасибо за оценку!' : 'В боевом режиме обращение уходит операторам в Telegram',
+      };
     } else if (parts[1] === 'ask' && method === 'POST') {
       const q = String(body.question || '').trim();
       if (q.length < 2) fail('Введите вопрос (минимум 2 символа).', 400);
+      const sessionId = String(body.sessionId || `sess_${crypto.randomUUID().slice(0, 8)}`);
       const ticketId = `SUP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
       const createdAt = now();
       if (body.escalate) {
         result = {
+          sessionId,
           ticketId,
-          answer: `Демо-режим: обращение ${ticketId} помечено для отправки оператору в Telegram (в реальном сервере уходит через Telegram Bot API).`,
+          answer: `Демо-режим: обращение ${ticketId} помечено для отправки оператору в Telegram`,
           handledBy: 'operator_escalation',
           category: 'manual_escalation',
           confidence: 1,
@@ -358,6 +370,7 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
         const faq = matchFaqLocally(q);
         if (faq.matched && faq.article) {
           result = {
+            sessionId,
             ticketId,
             answer: faq.article.answer,
             handledBy: 'faq_fallback',
@@ -370,8 +383,9 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
           };
         } else {
           result = {
+            sessionId,
             ticketId,
-            answer: `Вопрос требует специалиста (${ticketId}). В боевом режиме ИИ автоматически отправит карточку этого обращения оператору в Telegram.`,
+            answer: `Вопрос требует специалиста (${ticketId}), в боевом режиме ИИ отправит его операторам в Telegram`,
             handledBy: 'faq_fallback',
             category: 'other',
             confidence: faq.confidence,

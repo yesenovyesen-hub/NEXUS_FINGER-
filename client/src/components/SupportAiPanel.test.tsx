@@ -15,7 +15,9 @@ describe('SupportAiPanel', () => {
       model: 'gemini-2.5-flash',
       telegramConfigured: true,
     });
+    vi.spyOn(api, 'getSupportHistory').mockResolvedValue({ messages: [] });
     vi.spyOn(api, 'askSupport').mockResolvedValue({
+      sessionId: 'sess_test1',
       ticketId: 'SUP-112233',
       answer: 'Откройте меню «⋯» и выберите «Передать коллеге».',
       handledBy: 'gemini',
@@ -44,7 +46,9 @@ describe('SupportAiPanel', () => {
       model: 'gemini-2.5-flash',
       telegramConfigured: true,
     });
+    vi.spyOn(api, 'getSupportHistory').mockResolvedValue({ messages: [] });
     const askSpy = vi.spyOn(api, 'askSupport').mockResolvedValue({
+      sessionId: 'sess_test2',
       ticketId: 'SUP-998877',
       answer: 'Передал ваше обращение специалисту в Telegram.',
       handledBy: 'operator_escalation',

@@ -2837,6 +2837,54 @@ textarea:focus-visible {
   background: var(--bg-panel);
 }
 
+.nx-support-msg.is-operator {
+  align-self: flex-start;
+  background: color-mix(in srgb, var(--signal-green) 8%, var(--bg-panel));
+  border-color: color-mix(in srgb, var(--signal-green) 40%, var(--border));
+}
+
+.nx-support-pill.is-operator {
+  color: var(--signal-green);
+  border-color: color-mix(in srgb, var(--signal-green) 42%, var(--border));
+}
+
+.nx-support-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.nx-support-fb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-swiss), color 120ms var(--ease-swiss), border-color 120ms var(--ease-swiss);
+}
+
+.nx-support-fb-btn:hover:not(:disabled) {
+  color: var(--signal-green);
+  border-color: color-mix(in srgb, var(--signal-green) 45%, var(--border));
+}
+
+.nx-support-fb-btn.is-dislike:hover:not(:disabled) {
+  color: var(--signal-amber);
+  border-color: color-mix(in srgb, var(--signal-amber) 45%, var(--border));
+}
+
+.nx-support-fb-done {
+  margin-left: auto;
+  color: var(--ink-secondary);
+}
+
 .nx-support-msg.is-loading {
   opacity: 0.72;
 }

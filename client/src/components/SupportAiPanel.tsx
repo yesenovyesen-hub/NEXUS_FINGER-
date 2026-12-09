@@ -1,17 +1,41 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, CheckCircle2, Headphones, Send, Sparkles, AlertTriangle } from 'lucide-react';
+import { Bot, CheckCircle2, Headphones, Send, Sparkles, AlertTriangle, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { api } from '../api/client';
-import type { SupportAskResult, SupportHistoryItem, SupportStatus } from '../types';
+import type { SupportAskResult, SupportHistoryItem, SupportStatus, SupportStoredMessage } from '../types';
 
 interface ChatTurn {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'operator';
+  senderName?: string | null;
   text: string;
   meta?: Pick<
     SupportAskResult,
     'ticketId' | 'handledBy' | 'escalatedToTelegram' | 'telegramSent' | 'telegramConfigured' | 'escalationReason'
-  >;
+  > & {
+    helpful?: boolean | null;
+    feedbackPending?: boolean;
+  };
 }
+
+const SESSION_STORAGE_KEY = 'nexus_support_session_id';
+
+function getOrCreateSupportSessionId(): string {
+  try {
+    const existing = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (existing && existing.length >= 4) return existing;
+    const created = `sess_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+    localStorage.setItem(SESSION_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return `sess_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+const WELCOME_TURN: ChatTurn = {
+  id: 'welcome',
+  role: 'assistant',
+  text: 'Привет! Я помощник техподдержки NEXUS\nПодскажу по частым вопросам, а если дело сложное, сразу передам обращение оператору в Telegram',
+};
 
 const QUICK_PROMPTS = [
   'Как передать диалог коллеге?',
@@ -20,15 +44,43 @@ const QUICK_PROMPTS = [
   'Как сменить тему интерфейса?',
 ];
 
+function mapStoredToTurns(items: SupportStoredMessage[]): ChatTurn[] {
+  return items.map((m) => ({
+    id: m.id,
+    role: m.role,
+    senderName: m.senderName,
+    text: m.text,
+    ...(m.role === 'assistant'
+      ? {
+          meta: {
+            ticketId: m.ticketId,
+            handledBy: (m.handledBy === 'gemini' || m.handledBy === 'faq_fallback' || m.handledBy === 'operator_escalation'
+              ? m.handledBy
+              : 'gemini') as SupportAskResult['handledBy'],
+            escalatedToTelegram: Boolean(m.escalatedToTelegram),
+            telegramSent: Boolean(m.telegramSent),
+            telegramConfigured: true,
+            helpful: m.helpful ?? null,
+          },
+        }
+      : m.role === 'operator'
+        ? {
+            meta: {
+              ticketId: m.ticketId,
+              handledBy: 'operator_escalation',
+              escalatedToTelegram: true,
+              telegramSent: true,
+              telegramConfigured: true,
+            },
+          }
+        : {}),
+  }));
+}
+
 export const SupportAiPanel: React.FC = () => {
+  const [sessionId] = useState<string>(() => getOrCreateSupportSessionId());
   const [status, setStatus] = useState<SupportStatus | null>(null);
-  const [messages, setMessages] = useState<ChatTurn[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: 'Привет! Я помощник техподдержки NEXUS\nПодскажу по частым вопросам, а если дело сложное, сразу передам обращение оператору в Telegram',
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatTurn[]>([WELCOME_TURN]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,13 +93,47 @@ export const SupportAiPanel: React.FC = () => {
       .then((res) => {
         if (active) setStatus(res);
       })
-      .catch(() => {
-        // Non-fatal: panel remains usable even if status endpoint fails
-      });
+      .catch(() => {});
+
+    api
+      .getSupportHistory(sessionId)
+      .then((res) => {
+        if (active && Array.isArray(res.messages) && res.messages.length > 0) {
+          setMessages([WELCOME_TURN, ...mapStoredToTurns(res.messages)]);
+        }
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [sessionId]);
+
+  // Poll for live operator replies from Telegram when there is an escalated ticket in this session
+  const hasEscalated = messages.some((m) => m.meta?.escalatedToTelegram);
+  useEffect(() => {
+    if (!hasEscalated) return;
+    let active = true;
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      api
+        .getSupportHistory(sessionId)
+        .then((res) => {
+          if (!active || !Array.isArray(res.messages) || res.messages.length === 0) return;
+          setMessages((prev) => {
+            const incoming = [WELCOME_TURN, ...mapStoredToTurns(res.messages)];
+            if (incoming.length >= prev.length) return incoming;
+            return prev;
+          });
+        })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(poll, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hasEscalated, sessionId]);
 
   useEffect(() => {
     if (listRef.current) {
@@ -76,7 +162,7 @@ export const SupportAiPanel: React.FC = () => {
     setLoading(true);
 
     try {
-      const res = await api.askSupport({ question, history, escalate });
+      const res = await api.askSupport({ sessionId, question, history, escalate });
       setMessages((prev) => [
         ...prev,
         {
@@ -90,6 +176,7 @@ export const SupportAiPanel: React.FC = () => {
             telegramSent: res.telegramSent,
             telegramConfigured: res.telegramConfigured,
             escalationReason: res.escalationReason,
+            helpful: null,
           },
         },
       ]);
@@ -97,6 +184,40 @@ export const SupportAiPanel: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Не удалось получить ответ от техподдержки.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleFeedback = async (turnId: string, ticketId: string, helpful: boolean) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === turnId && m.meta ? { ...m, meta: { ...m.meta, feedbackPending: true } } : m
+      )
+    );
+
+    try {
+      const res = await api.sendSupportFeedback({ ticketId, helpful });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === turnId && m.meta
+            ? {
+                ...m,
+                meta: {
+                  ...m.meta,
+                  helpful: res.helpful,
+                  feedbackPending: false,
+                  escalatedToTelegram: m.meta.escalatedToTelegram || res.escalatedToTelegram,
+                  telegramSent: m.meta.telegramSent || res.telegramSent,
+                },
+              }
+            : m
+        )
+      );
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === turnId && m.meta ? { ...m, meta: { ...m.meta, feedbackPending: false } } : m
+        )
+      );
     }
   };
 
@@ -127,7 +248,11 @@ export const SupportAiPanel: React.FC = () => {
           </span>
           <span className={`nx-support-badge ${status?.telegramConfigured ? 'is-live' : ''}`}>
             <Headphones size={11} />
-            <span>{status?.telegramConfigured ? 'Telegram: активен' : 'Telegram: ожидает настройки'}</span>
+            <span>
+              {status?.telegramConfigured
+                ? `Telegram: активен${status.operatorCount && status.operatorCount > 1 ? ` (${status.operatorCount} опер.)` : ''}`
+                : 'Telegram: ожидает настройки'}
+            </span>
           </span>
         </div>
       </div>
@@ -150,10 +275,14 @@ export const SupportAiPanel: React.FC = () => {
         {messages.map((turn) => (
           <div key={turn.id} className={`nx-support-msg is-${turn.role}`}>
             <div className="nx-support-msg-role mono">
-              {turn.role === 'user' ? 'ВЫ' : 'NEXUS AI SUPPORT'}
+              {turn.role === 'user'
+                ? 'ВЫ'
+                : turn.role === 'operator'
+                  ? `ОПЕРАТОР · ${(turn.senderName || 'NEXUS SUPPORT').toUpperCase()}`
+                  : 'NEXUS AI SUPPORT'}
             </div>
             <div className="nx-support-msg-text">{turn.text}</div>
-            {turn.meta && (
+            {turn.meta && turn.role === 'assistant' && (
               <div className="nx-support-msg-meta mono">
                 <span>#{turn.meta.ticketId}</span>
                 {turn.meta.escalatedToTelegram ? (
@@ -176,6 +305,42 @@ export const SupportAiPanel: React.FC = () => {
                     <span>Решено ИИ без эскалации</span>
                   </span>
                 )}
+
+                {turn.meta.helpful === null || turn.meta.helpful === undefined ? (
+                  <span className="nx-support-feedback" role="group" aria-label="Оценка ответа">
+                    <button
+                      type="button"
+                      className="nx-support-fb-btn"
+                      disabled={turn.meta.feedbackPending}
+                      onClick={() => void handleFeedback(turn.id, turn.meta!.ticketId, true)}
+                      title="Ответ помог"
+                    >
+                      <ThumbsUp size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="nx-support-fb-btn is-dislike"
+                      disabled={turn.meta.feedbackPending}
+                      onClick={() => void handleFeedback(turn.id, turn.meta!.ticketId, false)}
+                      title="Не помогло — передать оператору в Telegram"
+                    >
+                      <ThumbsDown size={11} />
+                    </button>
+                  </span>
+                ) : (
+                  <span className="nx-support-fb-done">
+                    {turn.meta.helpful ? '👍 Помогло' : '👎 Передано оператору'}
+                  </span>
+                )}
+              </div>
+            )}
+            {turn.meta && turn.role === 'operator' && (
+              <div className="nx-support-msg-meta mono">
+                <span>#{turn.meta.ticketId}</span>
+                <span className="nx-support-pill is-operator">
+                  <Headphones size={11} />
+                  <span>Ответ живого оператора из Telegram</span>
+                </span>
               </div>
             )}
           </div>

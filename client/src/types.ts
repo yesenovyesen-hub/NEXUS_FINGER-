@@ -265,14 +265,30 @@ export interface SupportStatus {
   aiMode: 'gemini' | 'faq_fallback';
   model: string;
   telegramConfigured: boolean;
+  operatorCount?: number;
 }
 
 export interface SupportHistoryItem {
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'operator';
   text: string;
 }
 
+export interface SupportStoredMessage {
+  id: string;
+  sessionId: string;
+  ticketId: string;
+  role: 'user' | 'assistant' | 'operator';
+  senderName?: string | null;
+  text: string;
+  handledBy?: 'gemini' | 'faq_fallback' | 'operator_escalation' | 'operator_reply' | null;
+  escalatedToTelegram?: boolean;
+  telegramSent?: boolean;
+  helpful?: boolean | null;
+  createdAt: string;
+}
+
 export interface SupportAskResult {
+  sessionId: string;
   ticketId: string;
   answer: string;
   handledBy: 'gemini' | 'faq_fallback' | 'operator_escalation';
@@ -283,4 +299,12 @@ export interface SupportAskResult {
   telegramConfigured: boolean;
   escalationReason?: string;
   createdAt: string;
+}
+
+export interface SupportFeedbackResult {
+  ticketId: string;
+  helpful: boolean;
+  escalatedToTelegram: boolean;
+  telegramSent: boolean;
+  message?: string;
 }

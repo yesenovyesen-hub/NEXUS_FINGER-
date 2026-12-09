@@ -34,7 +34,7 @@ async function bootstrap() {
 
   const hub = new RealtimeHub(store);
   const storage = createMediaStorage(uploadsDir, store.getPgPool());
-  const { app, transfers, whatsapp } = createNexusApp({ store, hub, storage });
+  const { app, transfers, whatsapp, aiSupport } = createNexusApp({ store, hub, storage });
 
   const server = http.createServer(app);
   hub.attach(server);
@@ -50,6 +50,20 @@ async function bootstrap() {
     console.log(`[NEXUS 2.0 DB]  Persistence mode: ${store.persistenceMode}`);
     console.log(`[NEXUS 2.0 R2]  Media storage driver: ${storage.driver}`);
     console.log(`[NEXUS 2.0 WA]  WhatsApp mode: ${wa.mode} (${wa.configured ? 'Meta Cloud API' : 'local simulation'})`);
+
+    // Auto-register Telegram Support Bot webhook in production so operators can reply directly to tickets
+    const publicBase =
+      (process.env.PUBLIC_API_URL || '').trim() ||
+      (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}` : '');
+    if (publicBase && aiSupport.getStatus().telegramConfigured) {
+      void aiSupport.registerTelegramWebhook(publicBase).then((r) => {
+        if (r.ok) {
+          console.log(`[NEXUS 2.0 TG]  Support webhook active (${aiSupport.getStatus().operatorCount} operator(s))`);
+        } else {
+          console.warn(`[NEXUS 2.0 TG]  Support webhook setup skipped: ${r.error}`);
+        }
+      });
+    }
   });
 
   let shuttingDown = false;
