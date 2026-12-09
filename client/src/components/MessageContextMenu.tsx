@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Copy, Download, Forward, Pencil, Pin, Plus, Reply, Trash2, Users } from 'lucide-react';
+import { CheckCircle2, Copy, Download, Forward, Pencil, Pin, Plus, Reply, Trash2, Users } from 'lucide-react';
 import type { Message } from '../types';
 import { resolveDownloadUrl } from '../api/client';
 import { isCircleAttachment } from '../utils/circleMedia';
@@ -24,6 +24,8 @@ interface MessageContextMenuProps {
   onCopy: (text: string) => void;
   onTogglePin: (message: Message) => void;
   onForward: (message: Message) => void;
+  onSelect?: (message: Message) => void;
+  isSelected?: boolean;
   onDelete: (message: Message) => void;
 }
 
@@ -41,6 +43,8 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   onCopy,
   onTogglePin,
   onForward,
+  onSelect,
+  isSelected,
   onDelete,
 }) => {
   const { message, x, y } = state;
@@ -231,6 +235,21 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
             <Forward size={14} />
             <span>Переслать</span>
           </button>
+
+          {onSelect && (
+            <button
+              type="button"
+              role="menuitem"
+              className="nx-ctx-item"
+              onClick={() => {
+                onClose();
+                onSelect(message);
+              }}
+            >
+              <CheckCircle2 size={14} />
+              <span>{isSelected ? 'Снять выделение' : 'Выбрать'}</span>
+            </button>
+          )}
 
           {hasReactions && (
             <button

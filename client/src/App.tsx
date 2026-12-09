@@ -10,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   FileText,
   Film,
@@ -30,6 +31,7 @@ import {
   Search,
   Send,
   Smile,
+  Trash2,
   UserCheck,
   Users,
   Video,
@@ -267,6 +269,12 @@ export function App() {
   const [reactionPrefs, setReactionPrefs] = useState(DEFAULT_REACTIONS);
   const [settings, setSettings] = useState<'interface' | 'reactions' | null>(null);
   const [contextMenu, setContextMenu] = useState<MessageContextMenuState | null>(null);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const isSelectionMode = selectedMsgIds.length > 0;
+  const toggleSelectMessage = useCallback((msgId: string) => {
+    setSelectedMsgIds((prev) => (prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]));
+  }, []);
+  const clearSelection = useCallback(() => setSelectedMsgIds([]), []);
   const [fullReactionId, setFullReactionId] = useState<string | null>(null);
   const [reactionDetailsId, setReactionDetailsId] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -330,7 +338,7 @@ export function App() {
     | { type: 'custom_kind' }
     | { type: 'incoming_sim' }
     | { type: 'quick_replies' }
-    | { type: 'forward'; message: Message }
+    | { type: 'forward'; messages: Message[] }
     | { type: 'transfer_audit' }
     | { type: 'create_sticker' }
     | { type: 'import_wa_stickers' }
@@ -344,6 +352,63 @@ export function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 6000);
   }, []);
+
+  // Reset message multi-selection when switching conversations or pressing Escape
+  useEffect(() => {
+    setSelectedMsgIds([]);
+  }, [activeConvId]);
+
+  useEffect(() => {
+    if (!isSelectionMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedMsgIds([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isSelectionMode]);
+
+  const handleBulkCopySelected = useCallback(() => {
+    const selectedSet = new Set(selectedMsgIds);
+    const texts = messages
+      .filter((m) => selectedSet.has(m.id) && !m.deletedAt && m.text)
+      .map((m) => m.text);
+    if (!texts.length) {
+      pushToast('В выбранных сообщениях нет текста.', 'info');
+      return;
+    }
+    void navigator.clipboard?.writeText(texts.join('\n')).catch(() => {});
+    pushToast(`Скопировано сообщений: ${texts.length}.`, 'info');
+    setSelectedMsgIds([]);
+  }, [selectedMsgIds, messages, pushToast]);
+
+  const handleBulkDeleteSelected = useCallback(async () => {
+    if (!user || !activeConvId) return;
+    const selectedSet = new Set(selectedMsgIds);
+    const deletable = messages.filter(
+      (m) => selectedSet.has(m.id) && !m.deletedAt && (m.senderUserId === user.id || user.globalRole === 'admin')
+    );
+    if (!deletable.length) {
+      pushToast('Выбранные сообщения нельзя удалить.', 'amber');
+      return;
+    }
+    if (!window.confirm(`Удалить выбранные сообщения (${deletable.length})?`)) return;
+    let deletedCount = 0;
+    for (const msg of deletable) {
+      try {
+        const res = await api.deleteMessage(activeConvId, msg.id);
+        setMessages((prev) => prev.map((item) => (item.id === msg.id ? res.message : item)));
+        deletedCount++;
+      } catch {
+        // continue deleting remaining selected messages
+      }
+    }
+    setSelectedMsgIds([]);
+    if (deletedCount > 0) {
+      pushToast(`Удалено сообщений: ${deletedCount}.`, 'info');
+    }
+  }, [user, activeConvId, selectedMsgIds, messages, pushToast]);
 
   // Apply theme & listen to OS theme changes when set to 'system'
   useEffect(() => {
@@ -2773,12 +2838,34 @@ export function App() {
                   const showSenderName = (isIncomingGroupMsg || isColleagueOutMsg) && Boolean(resolvedSenderName) && !prevSameSender;
                   const showSenderAvatar = isIncomingGroupMsg && !nextSameSender;
 
+                  const isSelected = selectedMsgIds.includes(m.id);
+
                   return (
                     <div
                       key={m.id}
                       id={`msg-${m.id}`}
-                      className={`nx-msg-row ${resolvedDirection} ${prevSameSender ? 'same-sender' : ''} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                      className={`nx-msg-row ${resolvedDirection} ${prevSameSender ? 'same-sender' : ''} ${highlightedMsgId === m.id ? 'highlighted' : ''} ${isSelectionMode && !isDeleted ? 'is-selectable' : ''} ${isSelected ? 'is-selected' : ''}`}
+                      onClick={(event) => {
+                        if (!isSelectionMode || isDeleted) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        toggleSelectMessage(m.id);
+                      }}
                     >
+                      {isSelectionMode && !isDeleted && (
+                        <button
+                          type="button"
+                          className={`nx-msg-select-check ${isSelected ? 'checked' : ''}`}
+                          aria-label={isSelected ? 'Снять выделение с сообщения' : 'Выбрать сообщение'}
+                          aria-pressed={isSelected}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleSelectMessage(m.id);
+                          }}
+                        >
+                          {isSelected && <Check size={12} strokeWidth={3} />}
+                        </button>
+                      )}
                       <div className={isIncomingGroupMsg ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
                         {isIncomingGroupMsg &&
                           (showSenderAvatar ? (
@@ -2828,7 +2915,7 @@ export function App() {
                           onPointerUp={clearLongPress}
                           onPointerCancel={clearLongPress}
                           onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
-                          onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}
+                          onDoubleClick={(event) => { if (!isDeleted && !isSelectionMode && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}
                           onKeyDown={(event) => {
                             if (!isDeleted && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
                               event.preventDefault();
@@ -2970,7 +3057,40 @@ export function App() {
                 P0 CRITICAL FIX: Completed Conversation Bar vs Active Composer
                ================================================================ */}
             <div className="nx-composer-shell" data-pop-root="true">
-              {activeConv.status === 'done' ? (
+              {isSelectionMode ? (
+                <div className="nx-selection-bar" data-testid="message-selection-bar">
+                  <div className="nx-selection-count">
+                    <CheckCircle2 size={16} style={{ color: 'var(--signal-green)', flex: 'none' }} />
+                    <span>Выбрано: <b>{selectedMsgIds.length}</b></span>
+                  </div>
+                  <div className="nx-selection-actions">
+                    <button type="button" className="nx-btn nx-btn-sm" onClick={handleBulkCopySelected}>
+                      <Copy size={13} />
+                      <span>Копировать</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-sm"
+                      onClick={() => {
+                        const selectedSet = new Set(selectedMsgIds);
+                        const list = messages.filter((m) => selectedSet.has(m.id) && !m.deletedAt);
+                        if (list.length > 0) setModal({ type: 'forward', messages: list });
+                      }}
+                    >
+                      <Forward size={13} />
+                      <span>Переслать</span>
+                    </button>
+                    <button type="button" className="nx-btn nx-btn-sm" onClick={() => void handleBulkDeleteSelected()}>
+                      <Trash2 size={13} />
+                      <span>Удалить</span>
+                    </button>
+                    <button type="button" className="nx-btn nx-btn-ghost nx-btn-sm" onClick={clearSelection}>
+                      <X size={13} />
+                      <span>Отмена</span>
+                    </button>
+                  </div>
+                </div>
+              ) : activeConv.status === 'done' ? (
                 <div className="nx-completed-bar" data-testid="completed-conversation-panel">
                   <div className="nx-completed-text">
                     <CheckCircle2 size={16} style={{ color: 'var(--signal-green)', flex: 'none' }} />
@@ -3395,7 +3515,9 @@ export function App() {
             pushToast('Текст скопирован.', 'info');
           }}
           onTogglePin={(msg) => void handlePinMessage(msg.pinned ? null : msg.id)}
-          onForward={(msg) => setModal({ type: 'forward', message: msg })}
+          onForward={(msg) => setModal({ type: 'forward', messages: [msg] })}
+          onSelect={(msg) => toggleSelectMessage(msg.id)}
+          isSelected={selectedMsgIds.includes(contextMenu.message.id)}
           onDelete={(msg) => void handleDeleteMessage(msg)}
         />
       )}
@@ -3639,9 +3761,19 @@ export function App() {
           conversations={conversations.filter((c) => c.id !== activeConv.id && c.status === 'open')}
           onClose={() => setModal(null)}
           onForward={async (targetIds) => {
-            const res = await api.forwardMessage(activeConv.id, modal.message.id, targetIds);
+            let totalForwarded = 0;
+            for (const msg of modal.messages) {
+              const res = await api.forwardMessage(activeConv.id, msg.id, targetIds);
+              totalForwarded += res.forwardedCount;
+            }
+            setSelectedMsgIds([]);
             await loadOrgWorkspace(activeOrgId);
-            pushToast(`Сообщение переслано (${res.forwardedCount}).`, 'success');
+            pushToast(
+              modal.messages.length > 1
+                ? `Переслано сообщений: ${modal.messages.length} (доставок: ${totalForwarded}).`
+                : `Сообщение переслано (${totalForwarded}).`,
+              'success'
+            );
           }}
         />
       )}

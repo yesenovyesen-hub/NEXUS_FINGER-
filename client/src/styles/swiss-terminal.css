@@ -4783,3 +4783,79 @@ textarea:focus-visible {
     display: inline-flex;
   }
 }
+
+
+/* ============================================================================
+   MULTI-MESSAGE SELECTION MODE (Context Menu -> "Выбрать")
+   ============================================================================ */
+.nx-msg-row.is-selectable {
+  padding: 2px 6px 2px 38px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms var(--ease-swiss);
+}
+
+.nx-msg-row.is-selectable:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.nx-msg-row.is-selected {
+  background: color-mix(in srgb, var(--signal-green) 12%, transparent);
+}
+
+.nx-msg-row.is-selected:hover {
+  background: color-mix(in srgb, var(--signal-green) 17%, transparent);
+}
+
+.nx-msg-select-check {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong, var(--border));
+  background: var(--bg-panel);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-swiss), border-color 140ms var(--ease-swiss), transform 140ms var(--ease-swiss);
+}
+
+.nx-msg-select-check.checked {
+  background: var(--signal-green);
+  border-color: var(--signal-green);
+  transform: translateY(-50%) scale(1.04);
+}
+
+.nx-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.nx-selection-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.nx-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
