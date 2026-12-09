@@ -5,14 +5,14 @@ export type OrgCategory = 'edu' | 'sales' | 'support' | 'other';
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ThemeAccent =
   | 'default'
-  | 'violet'
-  | 'indigo'
-  | 'blue'
-  | 'teal'
-  | 'green'
-  | 'amber'
-  | 'red'
-  | 'pink';
+  | 'catppuccin'
+  | 'rose-pine'
+  | 'ocean-breeze'
+  | 'sage-garden'
+  | 'amethyst-haze'
+  | 'sunset-horizon'
+  | 'warm-sand'
+  | 'clean-slate';
 
 export interface User {
   id: string;

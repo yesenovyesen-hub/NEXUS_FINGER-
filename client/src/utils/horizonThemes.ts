@@ -1,31 +1,488 @@
 /**
- * Dual-mode accent theme engine adapted & optimized from GoyDevv/Horizon-Android (launcher/src/themes.rs).
- * Generates WCAG-checked surface, bubble, and accent CSS tokens on top of both Light and Dark themes.
+ * Curated dual-mode (Light + Dark) web theme presets adapted & WCAG-optimized for NEXUS 2.0
+ * from tweakcn (jnsahaj/tweakcn), Catppuccin (catppuccin/catppuccin), Rosé Pine (rose-pine-theme),
+ * and daisyUI Nord.
  */
 import type { ThemeAccent } from '../types';
+
+export interface ThemeTokenSet {
+  '--bg-canvas': string;
+  '--bg-panel': string;
+  '--bg-elevated': string;
+  '--bg-soft': string;
+  '--bg-hover': string;
+  '--bg-selected': string;
+  '--bg-chat': string;
+  '--border': string;
+  '--border-strong': string;
+  '--ink': string;
+  '--ink-secondary': string;
+  '--ink-muted': string;
+  '--accent': string;
+  '--accent-hover': string;
+  '--accent-fg': string;
+  '--bubble-in': string;
+  '--bubble-in-border': string;
+  '--bubble-out': string;
+  '--bubble-out-ink': string;
+  '--check-bubble-sent': string;
+  '--check-bubble-delivered': string;
+  '--check-bubble-read': string;
+}
 
 export interface ThemeAccentPreset {
   value: ThemeAccent;
   label: string;
-  hue: number | null;
+  source: string;
   swatch: string;
+  light?: ThemeTokenSet;
+  dark?: ThemeTokenSet;
 }
 
 export const THEME_ACCENT_PRESETS: ThemeAccentPreset[] = [
-  { value: 'default', label: 'Стандарт', hue: null, swatch: 'linear-gradient(135deg, #161719 50%, #e5e5de 50%)' },
-  { value: 'violet', label: 'Фиолетовая', hue: 266, swatch: '#7c3aed' },
-  { value: 'indigo', label: 'Индиго', hue: 238, swatch: '#4f46e5' },
-  { value: 'blue', label: 'Синяя', hue: 212, swatch: '#2563eb' },
-  { value: 'teal', label: 'Бирюзовая', hue: 176, swatch: '#0d9488' },
-  { value: 'green', label: 'Зелёная', hue: 140, swatch: '#16a34a' },
-  { value: 'amber', label: 'Янтарная', hue: 36, swatch: '#d97706' },
-  { value: 'red', label: 'Красная', hue: 356, swatch: '#e11d48' },
-  { value: 'pink', label: 'Розовая', hue: 322, swatch: '#db2777' },
+  {
+    value: 'default',
+    label: 'Стандарт',
+    source: 'NEXUS Swiss',
+    swatch: 'linear-gradient(135deg, #161719 50%, #e5e5de 50%)',
+  },
+  {
+    value: 'catppuccin',
+    label: 'Catppuccin',
+    source: 'catppuccin · tweakcn',
+    swatch: 'linear-gradient(135deg, #8839ef 50%, #cba6f7 50%)',
+    light: {
+      '--bg-canvas': '#e6e9ef',
+      '--bg-panel': '#ffffff',
+      '--bg-elevated': '#f5f7fb',
+      '--bg-soft': '#dce0e8',
+      '--bg-hover': '#d2d7e2',
+      '--bg-selected': '#e4dcf7',
+      '--bg-chat': '#eff1f5',
+      '--border': '#ccd0da',
+      '--border-strong': '#aeb4c4',
+      '--ink': '#363952',
+      '--ink-secondary': '#4c4f69',
+      '--ink-muted': '#6c6f85',
+      '--accent': '#7c2ae8',
+      '--accent-hover': '#6720c9',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#cfd4e0',
+      '--bubble-out': '#7c2ae8',
+      '--bubble-out-ink': '#ffffff',
+      '--check-bubble-sent': 'rgba(255, 255, 255, 0.72)',
+      '--check-bubble-delivered': 'rgba(255, 255, 255, 0.94)',
+      '--check-bubble-read': '#b9f3fc',
+    },
+    dark: {
+      '--bg-canvas': '#11111b',
+      '--bg-panel': '#1e1e2e',
+      '--bg-elevated': '#242538',
+      '--bg-soft': '#292c3c',
+      '--bg-hover': '#313244',
+      '--bg-selected': '#332b4d',
+      '--bg-chat': '#181825',
+      '--border': '#313244',
+      '--border-strong': '#45475a',
+      '--ink': '#cdd6f4',
+      '--ink-secondary': '#bac2de',
+      '--ink-muted': '#9399b2',
+      '--accent': '#cba6f7',
+      '--accent-hover': '#d8b9fb',
+      '--accent-fg': '#181825',
+      '--bubble-in': '#232436',
+      '--bubble-in-border': '#35374d',
+      '--bubble-out': '#6d35c9',
+      '--bubble-out-ink': '#f5f0ff',
+      '--check-bubble-sent': 'rgba(245, 240, 255, 0.72)',
+      '--check-bubble-delivered': 'rgba(245, 240, 255, 0.94)',
+      '--check-bubble-read': '#89dceb',
+    },
+  },
+  {
+    value: 'rose-pine',
+    label: 'Rosé Pine',
+    source: 'rose-pine-theme',
+    swatch: 'linear-gradient(135deg, #286983 50%, #ea9a97 50%)',
+    light: {
+      '--bg-canvas': '#f2e9e1',
+      '--bg-panel': '#fffaf3',
+      '--bg-elevated': '#fbf5ee',
+      '--bg-soft': '#eee4da',
+      '--bg-hover': '#e5d9ce',
+      '--bg-selected': '#e4ecee',
+      '--bg-chat': '#faf4ed',
+      '--border': '#dfdad9',
+      '--border-strong': '#c4bcbc',
+      '--ink': '#454063',
+      '--ink-secondary': '#575279',
+      '--ink-muted': '#797593',
+      '--accent': '#286983',
+      '--accent-hover': '#1f5469',
+      '--accent-fg': '#fffaf3',
+      '--bubble-in': '#fffaf3',
+      '--bubble-in-border': '#e2d8cf',
+      '--bubble-out': '#286983',
+      '--bubble-out-ink': '#fffaf3',
+      '--check-bubble-sent': 'rgba(255, 250, 243, 0.72)',
+      '--check-bubble-delivered': 'rgba(255, 250, 243, 0.94)',
+      '--check-bubble-read': '#9ccfd8',
+    },
+    dark: {
+      '--bg-canvas': '#191724',
+      '--bg-panel': '#232136',
+      '--bg-elevated': '#2a273f',
+      '--bg-soft': '#312e49',
+      '--bg-hover': '#393552',
+      '--bg-selected': '#34304d',
+      '--bg-chat': '#1f1d2e',
+      '--border': '#393552',
+      '--border-strong': '#524c70',
+      '--ink': '#e0def4',
+      '--ink-secondary': '#c4c0dc',
+      '--ink-muted': '#908caa',
+      '--accent': '#c4a7e7',
+      '--accent-hover': '#d5bef0',
+      '--accent-fg': '#191724',
+      '--bubble-in': '#2a273f',
+      '--bubble-in-border': '#3f3a59',
+      '--bubble-out': '#2f6f8a',
+      '--bubble-out-ink': '#f4f8fa',
+      '--check-bubble-sent': 'rgba(244, 248, 250, 0.7)',
+      '--check-bubble-delivered': 'rgba(244, 248, 250, 0.94)',
+      '--check-bubble-read': '#ea9a97',
+    },
+  },
+  {
+    value: 'ocean-breeze',
+    label: 'Ocean Breeze',
+    source: 'tweakcn',
+    swatch: 'linear-gradient(135deg, #059669 50%, #38bdf8 50%)',
+    light: {
+      '--bg-canvas': '#e2f1fc',
+      '--bg-panel': '#ffffff',
+      '--bg-elevated': '#f4faff',
+      '--bg-soft': '#e0f2fe',
+      '--bg-hover': '#cfe9fb',
+      '--bg-selected': '#d6f5e7',
+      '--bg-chat': '#f0f8ff',
+      '--border': '#cde0ee',
+      '--border-strong': '#a5c4db',
+      '--ink': '#1e293b',
+      '--ink-secondary': '#374151',
+      '--ink-muted': '#5b6778',
+      '--accent': '#047857',
+      '--accent-hover': '#065f46',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#d2e4f2',
+      '--bubble-out': '#047857',
+      '--bubble-out-ink': '#f4fdf9',
+      '--check-bubble-sent': 'rgba(244, 253, 249, 0.72)',
+      '--check-bubble-delivered': 'rgba(244, 253, 249, 0.94)',
+      '--check-bubble-read': '#a7f3d0',
+    },
+    dark: {
+      '--bg-canvas': '#0b1220',
+      '--bg-panel': '#131d31',
+      '--bg-elevated': '#19263e',
+      '--bg-soft': '#1e2e49',
+      '--bg-hover': '#263959',
+      '--bg-selected': '#19383c',
+      '--bg-chat': '#0f172a',
+      '--border': '#293a54',
+      '--border-strong': '#3c5273',
+      '--ink': '#e2e8f0',
+      '--ink-secondary': '#cbd5e1',
+      '--ink-muted': '#8b9bb2',
+      '--accent': '#34d399',
+      '--accent-hover': '#6ee7b7',
+      '--accent-fg': '#0b1220',
+      '--bubble-in': '#1b2840',
+      '--bubble-in-border': '#2d4060',
+      '--bubble-out': '#066d50',
+      '--bubble-out-ink': '#ecfdf5',
+      '--check-bubble-sent': 'rgba(236, 253, 245, 0.7)',
+      '--check-bubble-delivered': 'rgba(236, 253, 245, 0.94)',
+      '--check-bubble-read': '#7dd3fc',
+    },
+  },
+  {
+    value: 'sage-garden',
+    label: 'Sage Garden',
+    source: 'tweakcn',
+    swatch: 'linear-gradient(135deg, #4f6d59 50%, #ced4bf 50%)',
+    light: {
+      '--bg-canvas': '#eeede7',
+      '--bg-panel': '#fcfcf9',
+      '--bg-elevated': '#f5f4ef',
+      '--bg-soft': '#e7e7de',
+      '--bg-hover': '#dce0d4',
+      '--bg-selected': '#dfe7dd',
+      '--bg-chat': '#f6f6f0',
+      '--border': '#dadcd2',
+      '--border-strong': '#b9c0b2',
+      '--ink': '#1a1f2e',
+      '--ink-secondary': '#3b4450',
+      '--ink-muted': '#636d78',
+      '--accent': '#476351',
+      '--accent-hover': '#385041',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#dcded5',
+      '--bubble-out': '#476351',
+      '--bubble-out-ink': '#f7faf7',
+      '--check-bubble-sent': 'rgba(247, 250, 247, 0.72)',
+      '--check-bubble-delivered': 'rgba(247, 250, 247, 0.94)',
+      '--check-bubble-read': '#c7e3cd',
+    },
+    dark: {
+      '--bg-canvas': '#0b0e0c',
+      '--bg-panel': '#121714',
+      '--bg-elevated': '#181f1b',
+      '--bg-soft': '#1f2823',
+      '--bg-hover': '#27332c',
+      '--bg-selected': '#24332a',
+      '--bg-chat': '#0f1311',
+      '--border': '#28332c',
+      '--border-strong': '#3c4d42',
+      '--ink': '#eef2ee',
+      '--ink-secondary': '#c6cfc7',
+      '--ink-muted': '#8f9b91',
+      '--accent': '#8eb099',
+      '--accent-hover': '#a7c4b0',
+      '--accent-fg': '#0b0e0c',
+      '--bubble-in': '#1a211d',
+      '--bubble-in-border': '#2b3830',
+      '--bubble-out': '#3c5746',
+      '--bubble-out-ink': '#f2f7f3',
+      '--check-bubble-sent': 'rgba(242, 247, 243, 0.7)',
+      '--check-bubble-delivered': 'rgba(242, 247, 243, 0.94)',
+      '--check-bubble-read': '#a7d7b8',
+    },
+  },
+  {
+    value: 'amethyst-haze',
+    label: 'Amethyst',
+    source: 'tweakcn',
+    swatch: 'linear-gradient(135deg, #6d5b97 50%, #e6a5b8 50%)',
+    light: {
+      '--bg-canvas': '#efecf4',
+      '--bg-panel': '#ffffff',
+      '--bg-elevated': '#f7f5fb',
+      '--bg-soft': '#e5e0ee',
+      '--bg-hover': '#dbd4e8',
+      '--bg-selected': '#e4dcf0',
+      '--bg-chat': '#f8f7fa',
+      '--border': '#d4cee0',
+      '--border-strong': '#b6acc9',
+      '--ink': '#323045',
+      '--ink-secondary': '#4b4861',
+      '--ink-muted': '#6c6882',
+      '--accent': '#685591',
+      '--accent-hover': '#56457a',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#d8d2e3',
+      '--bubble-out': '#685591',
+      '--bubble-out-ink': '#faf8ff',
+      '--check-bubble-sent': 'rgba(250, 248, 255, 0.72)',
+      '--check-bubble-delivered': 'rgba(250, 248, 255, 0.94)',
+      '--check-bubble-read': '#f2b8c6',
+    },
+    dark: {
+      '--bg-canvas': '#14121c',
+      '--bg-panel': '#1d1a29',
+      '--bg-elevated': '#242033',
+      '--bg-soft': '#2b263d',
+      '--bg-hover': '#342e4a',
+      '--bg-selected': '#362d4b',
+      '--bg-chat': '#181522',
+      '--border': '#322d44',
+      '--border-strong': '#494263',
+      '--ink': '#e5e1f2',
+      '--ink-secondary': '#c5bfd8',
+      '--ink-muted': '#968fa9',
+      '--accent': '#b49fd6',
+      '--accent-hover': '#c8b6e6',
+      '--accent-fg': '#14121c',
+      '--bubble-in': '#242033',
+      '--bubble-in-border': '#38324e',
+      '--bubble-out': '#5d4a87',
+      '--bubble-out-ink': '#f6f3fc',
+      '--check-bubble-sent': 'rgba(246, 243, 252, 0.7)',
+      '--check-bubble-delivered': 'rgba(246, 243, 252, 0.94)',
+      '--check-bubble-read': '#f2b8c6',
+    },
+  },
+  {
+    value: 'sunset-horizon',
+    label: 'Sunset',
+    source: 'tweakcn',
+    swatch: 'linear-gradient(135deg, #c2410c 50%, #feb47b 50%)',
+    light: {
+      '--bg-canvas': '#fceee7',
+      '--bg-panel': '#ffffff',
+      '--bg-elevated': '#fff6f1',
+      '--bg-soft': '#fae6dc',
+      '--bg-hover': '#f5dad0',
+      '--bg-selected': '#fce1d5',
+      '--bg-chat': '#fff9f5',
+      '--border': '#f0d4c8',
+      '--border-strong': '#d9b3a3',
+      '--ink': '#362c2e',
+      '--ink-secondary': '#544649',
+      '--ink-muted': '#786966',
+      '--accent': '#c2410c',
+      '--accent-hover': '#9a3412',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#f0d6cb',
+      '--bubble-out': '#c2410c',
+      '--bubble-out-ink': '#fffaf7',
+      '--check-bubble-sent': 'rgba(255, 250, 247, 0.72)',
+      '--check-bubble-delivered': 'rgba(255, 250, 247, 0.94)',
+      '--check-bubble-read': '#fed7aa',
+    },
+    dark: {
+      '--bg-canvas': '#1e161a',
+      '--bg-panel': '#2a2024',
+      '--bg-elevated': '#33282d',
+      '--bg-soft': '#3c2f35',
+      '--bg-hover': '#483940',
+      '--bg-selected': '#4a3335',
+      '--bg-chat': '#231a1e',
+      '--border': '#46383f',
+      '--border-strong': '#604d56',
+      '--ink': '#f2e9e4',
+      '--ink-secondary': '#d9cac2',
+      '--ink-muted': '#a8968e',
+      '--accent': '#fb8c6f',
+      '--accent-hover': '#fca58d',
+      '--accent-fg': '#1e161a',
+      '--bubble-in': '#34292e',
+      '--bubble-in-border': '#4b3c43',
+      '--bubble-out': '#b03d1f',
+      '--bubble-out-ink': '#fff7f4',
+      '--check-bubble-sent': 'rgba(255, 247, 244, 0.7)',
+      '--check-bubble-delivered': 'rgba(255, 247, 244, 0.94)',
+      '--check-bubble-read': '#feb47b',
+    },
+  },
+  {
+    value: 'warm-sand',
+    label: 'Warm Sand',
+    source: 'tweakcn · Claude',
+    swatch: 'linear-gradient(135deg, #b55434 50%, #e9e6dc 50%)',
+    light: {
+      '--bg-canvas': '#f0ede4',
+      '--bg-panel': '#fdfcf9',
+      '--bg-elevated': '#f7f5ee',
+      '--bg-soft': '#e9e6dc',
+      '--bg-hover': '#dfdbd0',
+      '--bg-selected': '#ece4d8',
+      '--bg-chat': '#faf9f5',
+      '--border': '#dad7ce',
+      '--border-strong': '#bdb9ad',
+      '--ink': '#26231a',
+      '--ink-secondary': '#4b473a',
+      '--ink-muted': '#767367',
+      '--accent': '#ad4e2e',
+      '--accent-hover': '#8f3f24',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#dcd8ce',
+      '--bubble-out': '#ad4e2e',
+      '--bubble-out-ink': '#fffaf6',
+      '--check-bubble-sent': 'rgba(255, 250, 246, 0.72)',
+      '--check-bubble-delivered': 'rgba(255, 250, 246, 0.94)',
+      '--check-bubble-read': '#fde68a',
+    },
+    dark: {
+      '--bg-canvas': '#181715',
+      '--bg-panel': '#22211e',
+      '--bg-elevated': '#2a2926',
+      '--bg-soft': '#32312d',
+      '--bg-hover': '#3c3a35',
+      '--bg-selected': '#3f352d',
+      '--bg-chat': '#1c1b19',
+      '--border': '#3b3934',
+      '--border-strong': '#545149',
+      '--ink': '#f2efe6',
+      '--ink-secondary': '#cbc7bc',
+      '--ink-muted': '#9a968b',
+      '--accent': '#e08463',
+      '--accent-hover': '#eb9b7e',
+      '--accent-fg': '#181715',
+      '--bubble-in': '#292825',
+      '--bubble-in-border': '#3e3c37',
+      '--bubble-out': '#9c4528',
+      '--bubble-out-ink': '#fff8f3',
+      '--check-bubble-sent': 'rgba(255, 248, 243, 0.7)',
+      '--check-bubble-delivered': 'rgba(255, 248, 243, 0.94)',
+      '--check-bubble-read': '#fcd34d',
+    },
+  },
+  {
+    value: 'clean-slate',
+    label: 'Nord Slate',
+    source: 'tweakcn · daisyUI',
+    swatch: 'linear-gradient(135deg, #4f46e5 50%, #94a3b8 50%)',
+    light: {
+      '--bg-canvas': '#edf1f7',
+      '--bg-panel': '#ffffff',
+      '--bg-elevated': '#f6f8fc',
+      '--bg-soft': '#e5eaf2',
+      '--bg-hover': '#d9e1ed',
+      '--bg-selected': '#e0e7ff',
+      '--bg-chat': '#f8fafc',
+      '--border': '#d1d8e3',
+      '--border-strong': '#aeb9cb',
+      '--ink': '#1e293b',
+      '--ink-secondary': '#3b4a62',
+      '--ink-muted': '#64748b',
+      '--accent': '#4f46e5',
+      '--accent-hover': '#4338ca',
+      '--accent-fg': '#ffffff',
+      '--bubble-in': '#ffffff',
+      '--bubble-in-border': '#d5dde8',
+      '--bubble-out': '#4f46e5',
+      '--bubble-out-ink': '#f8faff',
+      '--check-bubble-sent': 'rgba(248, 250, 255, 0.72)',
+      '--check-bubble-delivered': 'rgba(248, 250, 255, 0.94)',
+      '--check-bubble-read': '#a5f3fc',
+    },
+    dark: {
+      '--bg-canvas': '#0b1120',
+      '--bg-panel': '#131c31',
+      '--bg-elevated': '#19243d',
+      '--bg-soft': '#1f2d4a',
+      '--bg-hover': '#273859',
+      '--bg-selected': '#263159',
+      '--bg-chat': '#0f172a',
+      '--border': '#293754',
+      '--border-strong': '#3e5075',
+      '--ink': '#e2e8f0',
+      '--ink-secondary': '#cbd5e1',
+      '--ink-muted': '#94a3b8',
+      '--accent': '#818cf8',
+      '--accent-hover': '#a5b4fc',
+      '--accent-fg': '#0b1120',
+      '--bubble-in': '#1b2640',
+      '--bubble-in-border': '#2f3f63',
+      '--bubble-out': '#4338ca',
+      '--bubble-out-ink': '#f4f6ff',
+      '--check-bubble-sent': 'rgba(244, 246, 255, 0.7)',
+      '--check-bubble-delivered': 'rgba(244, 246, 255, 0.94)',
+      '--check-bubble-read': '#7dd3fc',
+    },
+  },
 ];
 
 export const VALID_THEME_ACCENTS = new Set<ThemeAccent>(THEME_ACCENT_PRESETS.map((p) => p.value));
 
-const MANAGED_CSS_VARS = [
+const MANAGED_CSS_VARS: ReadonlyArray<keyof ThemeTokenSet> = [
   '--bg-canvas',
   '--bg-panel',
   '--bg-elevated',
@@ -35,6 +492,9 @@ const MANAGED_CSS_VARS = [
   '--bg-chat',
   '--border',
   '--border-strong',
+  '--ink',
+  '--ink-secondary',
+  '--ink-muted',
   '--accent',
   '--accent-hover',
   '--accent-fg',
@@ -45,35 +505,7 @@ const MANAGED_CSS_VARS = [
   '--check-bubble-sent',
   '--check-bubble-delivered',
   '--check-bubble-read',
-] as const;
-
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  const hue = ((h % 360) + 360) % 360;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  const sector = Math.floor(hue / 60);
-  if (sector === 0) [r, g, b] = [c, x, 0];
-  else if (sector === 1) [r, g, b] = [x, c, 0];
-  else if (sector === 2) [r, g, b] = [0, c, x];
-  else if (sector === 3) [r, g, b] = [0, x, c];
-  else if (sector === 4) [r, g, b] = [x, 0, c];
-  else [r, g, b] = [c, 0, x];
-  const clampByte = (v: number) => Math.round(Math.max(0, Math.min(1, v + m)) * 255);
-  return [clampByte(r), clampByte(g), clampByte(b)];
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-}
-
-export function hslToHex(h: number, s: number, l: number): string {
-  const [r, g, b] = hslToRgb(h, s, l);
-  return rgbToHex(r, g, b);
-}
+];
 
 function relativeLuminance(hex: string): number {
   const clean = hex.replace('#', '');
@@ -90,77 +522,10 @@ export function contrastRatio(hexA: string, hexB: string): number {
   return (bright + 0.05) / (dark + 0.05);
 }
 
-/** Horizon-style contrast solver: nudges lightness in `step` direction until `good` holds. */
-function fitLightness(h: number, s: number, startL: number, good: (hex: string) => boolean, step: 1 | -1): string {
-  let l = startL;
-  for (let i = 0; i < 100; i += 1) {
-    const hex = hslToHex(h, s, l);
-    if (good(hex) || l <= 0.04 || l >= 0.96) return hex;
-    l += step * 0.01;
-  }
-  return hslToHex(h, s, Math.max(0.04, Math.min(0.96, l)));
-}
-
-export function buildAccentTokens(accent: ThemeAccent, isDark: boolean): Record<string, string> | null {
+export function buildAccentTokens(accent: ThemeAccent, isDark: boolean): ThemeTokenSet | null {
   const preset = THEME_ACCENT_PRESETS.find((p) => p.value === accent);
-  if (!preset || preset.hue === null) return null;
-
-  const h = preset.hue;
-  const white = '#ffffff';
-
-  if (!isDark) {
-    const bubbleOut = fitLightness(h, 0.68, 0.44, (c) => contrastRatio(white, c) >= 4.7, -1);
-    const accentHover = fitLightness(h, 0.7, 0.36, (c) => contrastRatio(white, c) >= 5.5, -1);
-    return {
-      '--bg-canvas': hslToHex(h, 0.28, 0.95),
-      '--bg-panel': hslToHex(h, 0.35, 0.99),
-      '--bg-elevated': hslToHex(h, 0.3, 0.97),
-      '--bg-soft': hslToHex(h, 0.28, 0.92),
-      '--bg-hover': hslToHex(h, 0.3, 0.89),
-      '--bg-selected': hslToHex(h, 0.34, 0.9),
-      '--bg-chat': hslToHex(h, 0.32, 0.96),
-      '--border': hslToHex(h, 0.24, 0.86),
-      '--border-strong': hslToHex(h, 0.26, 0.76),
-      '--accent': bubbleOut,
-      '--accent-hover': accentHover,
-      '--accent-fg': white,
-      '--bubble-in': white,
-      '--bubble-in-border': hslToHex(h, 0.25, 0.87),
-      '--bubble-out': bubbleOut,
-      '--bubble-out-ink': '#f9fbff',
-      '--check-bubble-sent': 'rgba(249, 251, 255, 0.72)',
-      '--check-bubble-delivered': 'rgba(249, 251, 255, 0.94)',
-      '--check-bubble-read': hslToHex(h, 0.85, 0.82),
-    };
-  }
-
-  const page = hslToHex(h, 0.3, 0.08);
-  const bubbleOut = fitLightness(h, 0.6, 0.38, (c) => contrastRatio('#f5f8ff', c) >= 4.7, -1);
-  const accentPrimary = fitLightness(h, 0.72, 0.62, (c) => contrastRatio(c, page) >= 4.5, 1);
-  const accentHover = fitLightness(h, 0.74, 0.7, (c) => contrastRatio(c, page) >= 5.2, 1);
-  const accentFg = contrastRatio('#0a0e14', accentPrimary) >= 4.5 ? '#0a0e14' : white;
-
-  return {
-    '--bg-canvas': hslToHex(h, 0.32, 0.065),
-    '--bg-panel': hslToHex(h, 0.28, 0.1),
-    '--bg-elevated': hslToHex(h, 0.28, 0.13),
-    '--bg-soft': hslToHex(h, 0.26, 0.165),
-    '--bg-hover': hslToHex(h, 0.28, 0.205),
-    '--bg-selected': hslToHex(h, 0.3, 0.19),
-    '--bg-chat': page,
-    '--border': hslToHex(h, 0.24, 0.21),
-    '--border-strong': hslToHex(h, 0.26, 0.3),
-    '--accent': accentPrimary,
-    '--accent-hover': accentHover,
-    '--accent-fg': accentFg,
-    '--bubble-in': hslToHex(h, 0.26, 0.14),
-    '--bubble-in-border': hslToHex(h, 0.24, 0.23),
-    '--bubble-out': bubbleOut,
-    '--bubble-out-ink': '#f5f8ff',
-    '--check-bubble-sent': 'rgba(245, 248, 255, 0.68)',
-    '--check-bubble-delivered': 'rgba(245, 248, 255, 0.92)',
-    '--check-bubble-read': hslToHex(h, 0.85, 0.76),
-  };
+  if (!preset || preset.value === 'default') return null;
+  return isDark ? (preset.dark ?? null) : (preset.light ?? null);
 }
 
 export function applyAccentTokensToDom(accent: ThemeAccent, isDark: boolean): void {
@@ -174,7 +539,7 @@ export function applyAccentTokensToDom(accent: ThemeAccent, isDark: boolean): vo
     return;
   }
   root.setAttribute('data-accent', accent);
-  for (const [key, value] of Object.entries(tokens)) {
-    root.style.setProperty(key, value);
+  for (const key of MANAGED_CSS_VARS) {
+    root.style.setProperty(key, tokens[key]);
   }
 }

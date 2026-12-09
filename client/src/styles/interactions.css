@@ -626,13 +626,8 @@
   line-height: 1;
 }
 .nx-msg-row.out .nx-bubble:not(.nx-bubble-colleague):not(.sticker-bubble) .nx-reaction-chip {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.24);
-  color: var(--bubble-out-ink);
-}
-:root[data-theme='dark']:not([data-accent]) .nx-msg-row.out .nx-bubble:not(.nx-bubble-colleague):not(.sticker-bubble) .nx-reaction-chip {
-  background: rgba(17, 17, 16, 0.1);
-  border-color: rgba(17, 17, 16, 0.22);
+  background: color-mix(in srgb, var(--bubble-out-ink) 14%, transparent);
+  border-color: color-mix(in srgb, var(--bubble-out-ink) 26%, transparent);
   color: var(--bubble-out-ink);
 }
 .nx-reaction-chip span { font: 11px var(--font-mono); }
