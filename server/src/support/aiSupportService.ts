@@ -124,23 +124,63 @@ export interface AiSupportServiceConfig {
 
 export class AiSupportService {
   private readonly geminiApiKey: string;
-  private readonly geminiModel: string;
+  private geminiModel: string;
   private readonly telegram: TelegramSupportNotifier;
   private readonly fetchImpl: typeof fetch;
+  private resolvedModelCache: { model: string; expiresAt: number } | null = null;
 
   constructor(config?: AiSupportServiceConfig) {
     this.geminiApiKey = (config?.geminiApiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
-    this.geminiModel = (config?.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+    this.geminiModel = (config?.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-flash-latest').trim() || 'gemini-flash-latest';
     this.fetchImpl = config?.fetchImpl ?? fetch;
     this.telegram = config?.telegramNotifier ?? new TelegramSupportNotifier({ fetchImpl: this.fetchImpl });
   }
 
   getStatus(): SupportStatus {
+    const activeModel =
+      this.resolvedModelCache && this.resolvedModelCache.expiresAt > Date.now()
+        ? this.resolvedModelCache.model
+        : this.geminiModel;
     return {
       aiMode: this.geminiApiKey ? 'gemini' : 'faq_fallback',
-      model: this.geminiApiKey ? this.geminiModel : 'local-faq-v1',
+      model: this.geminiApiKey ? activeModel : 'local-faq-v1',
       telegramConfigured: this.telegram.isConfigured(),
     };
+  }
+
+  private async discoverAvailableFlashModel(): Promise<string | null> {
+    if (this.resolvedModelCache && this.resolvedModelCache.expiresAt > Date.now()) {
+      return this.resolvedModelCache.model;
+    }
+    try {
+      const resp = await this.fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+        method: 'GET',
+        headers: { 'x-goog-api-key': this.geminiApiKey },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const candidates = (data.models || [])
+        .filter((m) => m.name && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name).replace(/^models\//, ''));
+
+      const preferred =
+        candidates.find((n) => /gemini-.*flash(?!.*8b|.*lite|.*image|.*audio|.*tts)/i.test(n)) ||
+        candidates.find((n) => /gemini-.*flash/i.test(n)) ||
+        candidates.find((n) => /gemini-/i.test(n));
+
+      if (preferred) {
+        this.resolvedModelCache = { model: preferred, expiresAt: Date.now() + 60 * 60 * 1000 };
+        this.geminiModel = preferred;
+        console.log(`[NEXUS AI SUPPORT] Auto-selected available Gemini model: ${preferred}`);
+        return preferred;
+      }
+    } catch {
+      // ignore discovery error
+    }
+    return null;
   }
 
   private async askGemini(question: string, history: SupportHistoryItem[]): Promise<GeminiDecision | null> {
@@ -152,10 +192,6 @@ export class AiSupportService {
           .map((item) => `[${item.role === 'user' ? 'USER' : 'ASSISTANT'}]: ${item.text.slice(0, 600)}`)
           .join('\n')}\n</conversation_history>\n\n`
       : '';
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      this.geminiModel
-    )}:generateContent?key=${encodeURIComponent(this.geminiApiKey)}`;
 
     const payload = {
       systemInstruction: {
@@ -179,51 +215,94 @@ export class AiSupportService {
       },
     };
 
-    const maxAttempts = 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const resp = await this.fetchImpl(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(12000),
-        });
+    const callModel = async (modelName: string): Promise<{ status: number; decision: GeminiDecision | null; errorDetail?: string }> => {
+      const cleanModel = modelName.replace(/^models\//, '');
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        cleanModel
+      )}:generateContent`;
 
-        if (!resp.ok) {
-          const retryable = resp.status === 429 || resp.status >= 500;
-          if (!retryable || attempt === maxAttempts) {
-            console.warn(`[NEXUS AI SUPPORT] Gemini HTTP ${resp.status}, falling back to local FAQ.`);
-            return null;
+      const maxAttempts = 2;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const resp = await this.fetchImpl(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': this.geminiApiKey,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(12000),
+          });
+
+          if (!resp.ok) {
+            const retryable = resp.status === 429 || resp.status >= 500;
+            let errorDetail = '';
+            try {
+              const errJson = (await resp.json()) as { error?: { message?: string } };
+              errorDetail = errJson?.error?.message ? errJson.error.message.slice(0, 200) : '';
+            } catch {
+              // ignore non-json error body
+            }
+            if (!retryable || attempt === maxAttempts) {
+              return { status: resp.status, decision: null, errorDetail };
+            }
+          } else {
+            const raw = (await resp.json()) as {
+              candidates?: Array<{
+                finishReason?: string;
+                content?: { parts?: Array<{ text?: string }> };
+              }>;
+            };
+            const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!text) return { status: 200, decision: null, errorDetail: 'Empty Gemini response' };
+            const parsedJson = JSON.parse(text);
+            const validated = GeminiDecisionSchema.safeParse(parsedJson);
+            if (validated.success) {
+              this.resolvedModelCache = { model: cleanModel, expiresAt: Date.now() + 60 * 60 * 1000 };
+              return { status: 200, decision: validated.data };
+            }
+            return { status: 200, decision: null, errorDetail: 'JSON schema validation failed' };
           }
-        } else {
-          const raw = (await resp.json()) as {
-            candidates?: Array<{
-              finishReason?: string;
-              content?: { parts?: Array<{ text?: string }> };
-            }>;
-          };
-          const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (!text) return null;
-          const parsedJson = JSON.parse(text);
-          const validated = GeminiDecisionSchema.safeParse(parsedJson);
-          if (validated.success) {
-            return validated.data;
+        } catch (err) {
+          if (attempt === maxAttempts) {
+            return {
+              status: 0,
+              decision: null,
+              errorDetail: err instanceof Error ? err.message : 'unknown network error',
+            };
           }
-          console.warn('[NEXUS AI SUPPORT] Gemini JSON schema validation failed, falling back to local FAQ.');
-          return null;
         }
-      } catch (err) {
-        if (attempt === maxAttempts) {
-          console.warn(
-            '[NEXUS AI SUPPORT] Gemini request failed, falling back to local FAQ:',
-            err instanceof Error ? err.message : 'unknown error'
-          );
-          return null;
-        }
+
+        const backoffMs = 350 * attempt + Math.floor(Math.random() * 150);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
+      return { status: 0, decision: null };
+    };
 
-      const backoffMs = 350 * attempt + Math.floor(Math.random() * 150);
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    const primary = await callModel(this.geminiModel);
+    if (primary.decision) return primary.decision;
+
+    // If the configured model returned 404 (retired/unavailable), auto-discover an available Flash model
+    if (primary.status === 404) {
+      console.warn(
+        `[NEXUS AI SUPPORT] Gemini model "${this.geminiModel}" returned 404${
+          primary.errorDetail ? ` (${primary.errorDetail})` : ''
+        }; discovering available Flash model...`
+      );
+      const discovered = await this.discoverAvailableFlashModel();
+      if (discovered && discovered !== this.geminiModel) {
+        const retry = await callModel(discovered);
+        if (retry.decision) return retry.decision;
+      } else if (discovered) {
+        const retry = await callModel(discovered);
+        if (retry.decision) return retry.decision;
+      }
+    } else {
+      console.warn(
+        `[NEXUS AI SUPPORT] Gemini HTTP ${primary.status}${
+          primary.errorDetail ? ` (${primary.errorDetail})` : ''
+        }, falling back to local FAQ.`
+      );
     }
 
     return null;
