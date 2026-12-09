@@ -208,6 +208,7 @@ export class AiSupportService {
   private readonly store: SupportStore;
   private readonly fetchImpl: typeof fetch;
   private resolvedModelCache: { model: string; expiresAt: number } | null = null;
+  private readonly sessionListeners = new Map<string, Set<(msg: SupportStoredMessage) => void>>();
 
   constructor(config?: AiSupportServiceConfig) {
     this.geminiApiKey = (config?.geminiApiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
@@ -236,6 +237,35 @@ export class AiSupportService {
 
   async getHistory(sessionId: string): Promise<SupportStoredMessage[]> {
     return this.store.getSessionMessages(sessionId);
+  }
+
+  subscribeSession(sessionId: string, listener: (msg: SupportStoredMessage) => void): () => void {
+    let set = this.sessionListeners.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.sessionListeners.set(sessionId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.sessionListeners.get(sessionId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.sessionListeners.delete(sessionId);
+      }
+    };
+  }
+
+  private emitSessionMessage(sessionId: string, msg: SupportStoredMessage): void {
+    const set = this.sessionListeners.get(sessionId);
+    if (!set || set.size === 0) return;
+    for (const listener of set) {
+      try {
+        listener(msg);
+      } catch {
+        // ignore listener error
+      }
+    }
   }
 
   async registerTelegramWebhook(publicBaseUrl: string): Promise<{ ok: boolean; error?: string }> {
@@ -849,7 +879,7 @@ export class AiSupportService {
       [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').trim() ||
       (msg.from?.username ? `@${msg.from.username}` : 'Оператор NEXUS');
 
-    await this.store.addMessage({
+    const savedOperatorMsg = await this.store.addMessage({
       sessionId: ticket.sessionId,
       ticketId: ticket.ticketId,
       role: 'operator',
@@ -861,6 +891,7 @@ export class AiSupportService {
       createdAt: new Date().toISOString(),
     });
     await this.store.markTicketAnsweredByOperator(ticket.ticketId);
+    this.emitSessionMessage(ticket.sessionId, savedOperatorMsg);
 
     // Confirm delivery to replying operator
     await this.telegram.sendDirectMessage(

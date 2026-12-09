@@ -521,7 +521,9 @@ export const api = {
   getSupportStatus: () => apiRequest<SupportStatus>('/api/support/status'),
 
   getSupportHistory: (sessionId: string) =>
-    apiRequest<{ messages: SupportStoredMessage[] }>(`/api/support/history?sessionId=${encodeURIComponent(sessionId)}`),
+    apiRequest<{ messages: SupportStoredMessage[] }>(`/api/support/history?sessionId=${encodeURIComponent(sessionId)}`, {
+      cache: 'no-store',
+    }),
 
   askSupport: (payload: { sessionId?: string; question: string; history?: SupportHistoryItem[]; escalate?: boolean }) =>
     apiRequest<SupportAskResult>('/api/support/ask', {
@@ -534,6 +536,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  subscribeSupportStream: (sessionId: string, onMessage: (msg: SupportStoredMessage) => void): (() => void) => {
+    if (
+      import.meta.env.VITE_PUBLIC_DEMO === 'true' ||
+      typeof window === 'undefined' ||
+      typeof EventSource === 'undefined' ||
+      !sessionId
+    ) {
+      return () => {};
+    }
+    const url = `${API_BASE}/api/support/stream?sessionId=${encodeURIComponent(sessionId)}`;
+    const es = new EventSource(url);
+    const handler = (event: Event) => {
+      try {
+        const msg = JSON.parse((event as MessageEvent).data) as SupportStoredMessage;
+        if (msg && msg.id) onMessage(msg);
+      } catch {
+        // ignore malformed SSE frame
+      }
+    };
+    es.addEventListener('message', handler);
+    return () => {
+      es.removeEventListener('message', handler);
+      es.close();
+    };
+  },
 };
 
 let activeRealtimeSocket: WebSocket | null = null;

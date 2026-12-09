@@ -2943,6 +2943,7 @@ export function createNexusApp(deps: {
   });
 
   app.get('/api/support/history', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
     if (!sessionId || sessionId.length < 4 || sessionId.length > 80) {
       res.json({ messages: [] });
@@ -2950,6 +2951,37 @@ export function createNexusApp(deps: {
     }
     const messages = await aiSupport.getHistory(sessionId);
     res.json({ messages });
+  });
+
+  app.get('/api/support/stream', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!sessionId || sessionId.length < 4 || sessionId.length > 80) {
+      res.status(400).json({ error: 'Invalid sessionId.' });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const unsubscribe = aiSupport.subscribeSession(sessionId, (msg) => {
+      res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25_000);
+    heartbeat.unref?.();
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
   });
 
   app.post('/api/support/feedback', async (req, res) => {

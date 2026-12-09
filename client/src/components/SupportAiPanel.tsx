@@ -109,31 +109,58 @@ export const SupportAiPanel: React.FC = () => {
     };
   }, [sessionId]);
 
-  // Poll for live operator replies from Telegram when there is an escalated ticket in this session
-  const hasEscalated = messages.some((m) => m.meta?.escalatedToTelegram);
+  // Real-time SSE stream + focus/visibility sync so operator replies from Telegram appear immediately without page reload
   useEffect(() => {
-    if (!hasEscalated) return;
     let active = true;
-    const poll = () => {
-      if (document.visibilityState !== 'visible') return;
+
+    const syncHistory = () => {
       api
         .getSupportHistory(sessionId)
         .then((res) => {
           if (!active || !Array.isArray(res.messages) || res.messages.length === 0) return;
+          const mapped = mapStoredToTurns(res.messages);
           setMessages((prev) => {
-            const incoming = [WELCOME_TURN, ...mapStoredToTurns(res.messages)];
-            if (incoming.length >= prev.length) return incoming;
+            // Only replace if server has new or updated messages (never drop optimistic in-flight user turn)
+            const prevIds = new Set(prev.map((m) => m.id));
+            const hasNew = mapped.some((m) => !prevIds.has(m.id));
+            if (hasNew || mapped.length + 1 > prev.length) {
+              return [WELCOME_TURN, ...mapped];
+            }
             return prev;
           });
         })
         .catch(() => {});
     };
-    const timer = window.setInterval(poll, 5000);
+
+    const unsubscribeStream = api.subscribeSupportStream(sessionId, (incoming) => {
+      if (!active) return;
+      const [turn] = mapStoredToTurns([incoming]);
+      if (!turn) return;
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === turn.id)) return prev;
+        return [...prev, turn];
+      });
+    });
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') syncHistory();
+    };
+    window.addEventListener('focus', syncHistory);
+    document.addEventListener('visibilitychange', handleResume);
+
+    // Light safety-net poll every 6s in case a proxy drops an idle SSE stream
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') syncHistory();
+    }, 6000);
+
     return () => {
       active = false;
+      unsubscribeStream();
+      window.removeEventListener('focus', syncHistory);
+      document.removeEventListener('visibilitychange', handleResume);
       window.clearInterval(timer);
     };
-  }, [hasEscalated, sessionId]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (listRef.current) {
