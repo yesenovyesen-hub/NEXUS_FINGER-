@@ -53,6 +53,7 @@ import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
 import { BroadcastWorkspace } from './components/BroadcastWorkspace';
+import { TelegramWorkspace } from './components/TelegramWorkspace';
 import { EmojiLibrary } from './components/EmojiLibrary';
 import { EmojiStickerPicker } from './components/EmojiStickerPicker';
 import { HelpAboutPage } from './components/HelpAboutPage';
@@ -99,7 +100,7 @@ import type {
 } from './types';
 
 type ListTab = 'all' | 'groups';
-type WorkspaceSection = 'dialogs' | 'broadcasts';
+type WorkspaceSection = 'dialogs' | 'broadcasts' | 'telegram';
 
 interface ToastItem {
   id: string;
@@ -2001,6 +2002,19 @@ export function App() {
               <Megaphone size={14} />
               <span>Рассылки</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'telegram'}
+              className={`nx-ws-nav-btn ${section === 'telegram' ? 'active' : ''}`}
+              onClick={() => {
+                setSection('telegram');
+                setMobileOpen(true);
+              }}
+            >
+              <Send size={14} />
+              <span>Telegram</span>
+            </button>
           </div>
 
           {section === 'dialogs' && (
@@ -2303,6 +2317,26 @@ export function App() {
                 pushToast(`Рассылка выполнена (${res.broadcast.recipientCount} получ., ${res.broadcast.mode === 'dev_simulated' ? 'симуляция' : 'Live'}).`, 'success');
               }}
             />
+          </>
+        ) : section === 'telegram' ? (
+          <>
+            <div className="nx-chat-head" style={{ minHeight: 52 }}>
+              <button
+                type="button"
+                className="nx-btn nx-btn-ghost nx-btn-icon nx-back-btn"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setSection('dialogs');
+                }}
+                aria-label="Назад"
+              >
+                <ArrowLeft size={17} />
+              </button>
+              <span className="mono nx-bc-crumb">
+                NEXUS // TELEGRAM LIVE BRIDGE
+              </span>
+            </div>
+            <TelegramWorkspace />
           </>
         ) : !activeConv ? (
           <div className="nx-empty-state">
@@ -3262,6 +3296,20 @@ export function App() {
             <Megaphone size={19} />
           </span>
           <span>Рассылки</span>
+        </button>
+        <button
+          type="button"
+          className={`nx-mobile-tabbar-btn ${section === 'telegram' ? 'active' : ''}`}
+          aria-current={section === 'telegram' ? 'page' : undefined}
+          onClick={() => {
+            setSection('telegram');
+            setMobileOpen(true);
+          }}
+        >
+          <span className="nx-mobile-tabbar-icon">
+            <Send size={19} />
+          </span>
+          <span>Telegram</span>
         </button>
         <button
           type="button"

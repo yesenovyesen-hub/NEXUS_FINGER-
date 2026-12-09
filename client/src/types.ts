@@ -309,3 +309,51 @@ export interface SupportFeedbackResult {
   telegramSent: boolean;
   message?: string;
 }
+
+export type TelegramDialogType = 'user' | 'group' | 'channel' | 'bot';
+
+export interface TelegramAccountMeta {
+  id: string;
+  name: string;
+  username?: string | null;
+  phone?: string | null;
+}
+
+export interface TelegramBridgeStatus {
+  apiConfigured: boolean;
+  connected: boolean;
+  account: TelegramAccountMeta | null;
+}
+
+export interface TelegramDialogSummary {
+  id: string;
+  type: TelegramDialogType;
+  title: string;
+  username?: string | null;
+  unreadCount: number;
+  lastMessageText: string;
+  lastMessageAt: string | null;
+  timeLabel: string;
+  pinned: boolean;
+  hasAvatar: boolean;
+}
+
+export interface TelegramMediaInfo {
+  kind: 'photo' | 'video' | 'voice' | 'sticker' | 'document';
+  mimeType: string;
+  fileName?: string | null;
+  sizeBytes?: number | null;
+  durationSeconds?: number | null;
+  url: string;
+}
+
+export interface TelegramChatMessage {
+  id: number;
+  peerId: string;
+  direction: 'in' | 'out';
+  senderName: string;
+  text: string;
+  media?: TelegramMediaInfo | null;
+  createdAt: string;
+  timeLabel: string;
+}

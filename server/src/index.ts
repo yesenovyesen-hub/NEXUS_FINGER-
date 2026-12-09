@@ -34,7 +34,7 @@ async function bootstrap() {
 
   const hub = new RealtimeHub(store);
   const storage = createMediaStorage(uploadsDir, store.getPgPool());
-  const { app, transfers, whatsapp, aiSupport } = createNexusApp({ store, hub, storage });
+  const { app, transfers, whatsapp, aiSupport, telegramBridge } = createNexusApp({ store, hub, storage });
 
   const server = http.createServer(app);
   hub.attach(server);
@@ -72,6 +72,7 @@ async function bootstrap() {
     shuttingDown = true;
     console.log(`[NEXUS 2.0] Received ${signal}, shutting down gracefully...`);
     transfers.dispose();
+    void telegramBridge.dispose();
     hub.close();
     server.close(async () => {
       try {

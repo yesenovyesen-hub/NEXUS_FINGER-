@@ -27,6 +27,8 @@ import {
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
 import { AiSupportService } from './support/aiSupportService.js';
 import { SupportStore } from './support/supportStore.js';
+import { TelegramSessionStore } from './telegram/telegramSessionStore.js';
+import { TelegramBridgeService } from './telegram/telegramBridgeService.js';
 import { WebPushService } from './push/webPushService.js';
 import { verifyGoogleIdToken, type VerifiedGoogleIdentity } from './auth/googleAuth.js';
 import type { BroadcastRecipient, Conversation, MediaAttachment, Message, Sticker } from './types.js';
@@ -79,6 +81,7 @@ export interface NexusAppContext {
   transfers: TransferService;
   whatsapp: WhatsAppBusinessClient;
   aiSupport: AiSupportService;
+  telegramBridge: TelegramBridgeService;
 }
 
 export function createNexusApp(deps: {
@@ -87,12 +90,15 @@ export function createNexusApp(deps: {
   storage: MediaStorageAdapter;
   whatsapp?: WhatsAppBusinessClient;
   aiSupport?: AiSupportService;
+  telegramBridge?: TelegramBridgeService;
   verifyGoogleToken?: (idToken: string, expectedClientId: string) => Promise<VerifiedGoogleIdentity>;
 }): NexusAppContext {
   const { store, hub, storage } = deps;
   const whatsapp = deps.whatsapp ?? new WhatsAppBusinessClient();
   const supportStore = new SupportStore(store.getPgPool());
   const aiSupport = deps.aiSupport ?? new AiSupportService({ supportStore });
+  const telegramSessionStore = new TelegramSessionStore(store.getPgPool());
+  const telegramBridge = deps.telegramBridge ?? new TelegramBridgeService(telegramSessionStore);
   const webPush = new WebPushService(store);
   const transfers = new TransferService(store, hub);
   const googleVerifier = deps.verifyGoogleToken ?? verifyGoogleIdToken;
@@ -3058,6 +3064,206 @@ export function createNexusApp(deps: {
     res.json(result);
   });
 
+  // ===========================================================================
+  // 13. Telegram MTProto Bridge (Per-User Encrypted Session, Dialogs, Media, SSE)
+  // ===========================================================================
+  const resolveTokenUser = (req: express.Request): { id: string } | null => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : queryToken;
+    if (!rawToken) return null;
+    const payload = verifyToken(rawToken);
+    if (!payload) return null;
+    const u = store.getUserById(payload.sub);
+    return u ? { id: u.id } : null;
+  };
+
+  const sendTelegramError = (res: express.Response, err: unknown) => {
+    const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 500;
+    const message = err instanceof Error ? err.message : 'Ошибка Telegram.';
+    const code = (err as { code?: string })?.code;
+    res.status(status).json({ error: message, ...(code ? { code } : {}) });
+  };
+
+  app.get('/api/telegram/status', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const status = await telegramBridge.getStatus(req.user!.id);
+      res.json(status);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.post('/api/telegram/auth/send-code', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({ phone: z.string().trim().min(8).max(32) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Введите корректный номер телефона (+7...).' });
+      return;
+    }
+    try {
+      const out = await telegramBridge.startAuth(req.user!.id, parsed.data.phone);
+      res.json(out);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.post('/api/telegram/auth/verify', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      code: z.string().trim().max(16).optional().default(''),
+      password: z.string().max(128).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success || (!parsed.data.code && !parsed.data.password)) {
+      res.status(400).json({ error: 'Введите код из Telegram или облачный пароль.' });
+      return;
+    }
+    try {
+      const out = await telegramBridge.verifyAuth(req.user!.id, parsed.data.code, parsed.data.password);
+      res.json(out);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.post('/api/telegram/disconnect', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await telegramBridge.disconnect(req.user!.id);
+      res.json({ disconnected: true });
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.get('/api/telegram/dialogs', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const filter = (['all', 'users', 'groups', 'bots', 'channels'].includes(rawFilter) ? rawFilter : 'all') as
+      | 'all'
+      | 'users'
+      | 'groups'
+      | 'bots'
+      | 'channels';
+    const limit = Number(req.query.limit || 45);
+    try {
+      const dialogs = await telegramBridge.listDialogs(req.user!.id, filter, Number.isFinite(limit) ? limit : 45);
+      res.json({ dialogs });
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.get('/api/telegram/dialogs/:peerId/messages', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const peerId = String(req.params.peerId || '').trim();
+    const limit = Number(req.query.limit || 40);
+    if (!peerId) {
+      res.status(400).json({ error: 'Не указан ID чата.' });
+      return;
+    }
+    try {
+      const messages = await telegramBridge.getMessages(req.user!.id, peerId, Number.isFinite(limit) ? limit : 40);
+      res.json({ messages });
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.post('/api/telegram/dialogs/:peerId/messages', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const peerId = String(req.params.peerId || '').trim();
+    const schema = z.object({ text: z.string().trim().min(1, 'Введите сообщение.').max(4096) });
+    const parsed = schema.safeParse(req.body);
+    if (!peerId || !parsed.success) {
+      res.status(400).json({ error: parsed.success ? 'Не указан ID чата.' : parsed.error.issues[0]?.message });
+      return;
+    }
+    try {
+      const message = await telegramBridge.sendMessage(req.user!.id, peerId, parsed.data.text);
+      res.json({ message });
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.get('/api/telegram/media/:peerId/:messageId', async (req, res) => {
+    const user = resolveTokenUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Требуется авторизация.' });
+      return;
+    }
+    const peerId = String(req.params.peerId || '').trim();
+    const messageId = Number(req.params.messageId);
+    if (!peerId || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Некорректные параметры медиа.' });
+      return;
+    }
+    try {
+      const media = await telegramBridge.downloadMedia(user.id, peerId, messageId);
+      if (!media) {
+        res.status(404).json({ error: 'Медиа не найдено.' });
+        return;
+      }
+      res.setHeader('Content-Type', media.mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      if (req.query.download === '1' && media.fileName) {
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(media.fileName)}"`);
+      }
+      res.send(media.buffer);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.get('/api/telegram/avatar/:peerId', async (req, res) => {
+    const user = resolveTokenUser(req);
+    if (!user) {
+      res.status(401).end();
+      return;
+    }
+    const peerId = String(req.params.peerId || '').trim();
+    if (!peerId) {
+      res.status(400).end();
+      return;
+    }
+    const avatar = await telegramBridge.downloadAvatar(user.id, peerId);
+    if (!avatar) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', avatar.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=600');
+    res.send(avatar.buffer);
+  });
+
+  app.get('/api/telegram/stream', (req, res) => {
+    const user = resolveTokenUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Требуется авторизация.' });
+      return;
+    }
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const unsubscribe = telegramBridge.subscribeUpdates(user.id, (msg) => {
+      res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25_000);
+    heartbeat.unref?.();
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
+  });
+
   // Global error handler
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
@@ -3068,5 +3274,5 @@ export function createNexusApp(deps: {
     res.status(500).json({ error: 'Внутренняя ошибка сервера NEXUS.' });
   });
 
-  return { app, store, hub, storage, transfers, whatsapp, aiSupport };
+  return { app, store, hub, storage, transfers, whatsapp, aiSupport, telegramBridge };
 }

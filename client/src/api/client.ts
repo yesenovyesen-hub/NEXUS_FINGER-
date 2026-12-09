@@ -19,6 +19,9 @@ import type {
   SupportHistoryItem,
   SupportStatus,
   SupportStoredMessage,
+  TelegramBridgeStatus,
+  TelegramChatMessage,
+  TelegramDialogSummary,
   ThemePreference,
   TransferAuditRecord,
   TransferRequest,
@@ -554,6 +557,75 @@ export const api = {
         if (msg && msg.id) onMessage(msg);
       } catch {
         // ignore malformed SSE frame
+      }
+    };
+    es.addEventListener('message', handler);
+    return () => {
+      es.removeEventListener('message', handler);
+      es.close();
+    };
+  },
+
+  // Telegram MTProto User Bridge
+  getTelegramStatus: () => apiRequest<TelegramBridgeStatus>('/api/telegram/status', { cache: 'no-store' }),
+
+  sendTelegramCode: (phone: string) =>
+    apiRequest<{ sent: true; phone: string }>('/api/telegram/auth/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    }),
+
+  verifyTelegramCode: (code: string, password?: string) =>
+    apiRequest<{ connected: boolean; needsPassword?: boolean; account?: TelegramBridgeStatus['account'] }>(
+      '/api/telegram/auth/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({ code, ...(password ? { password } : {}) }),
+      }
+    ),
+
+  disconnectTelegram: () =>
+    apiRequest<{ disconnected: true }>('/api/telegram/disconnect', { method: 'POST' }),
+
+  getTelegramDialogs: (filter: 'all' | 'users' | 'groups' | 'bots' | 'channels' = 'all', limit = 45) =>
+    apiRequest<{ dialogs: TelegramDialogSummary[] }>(
+      `/api/telegram/dialogs?filter=${encodeURIComponent(filter)}&limit=${limit}`,
+      { cache: 'no-store' }
+    ),
+
+  getTelegramMessages: (peerId: string, limit = 40) =>
+    apiRequest<{ messages: TelegramChatMessage[] }>(
+      `/api/telegram/dialogs/${encodeURIComponent(peerId)}/messages?limit=${limit}`,
+      { cache: 'no-store' }
+    ),
+
+  sendTelegramMessage: (peerId: string, text: string) =>
+    apiRequest<{ message: TelegramChatMessage }>(
+      `/api/telegram/dialogs/${encodeURIComponent(peerId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }
+    ),
+
+  subscribeTelegramStream: (onMessage: (msg: TelegramChatMessage) => void): (() => void) => {
+    const token = getStoredToken();
+    if (
+      import.meta.env.VITE_PUBLIC_DEMO === 'true' ||
+      typeof window === 'undefined' ||
+      typeof EventSource === 'undefined' ||
+      !token
+    ) {
+      return () => {};
+    }
+    const url = `${API_BASE}/api/telegram/stream?token=${encodeURIComponent(token)}`;
+    const es = new EventSource(url);
+    const handler = (event: Event) => {
+      try {
+        const msg = JSON.parse((event as MessageEvent).data) as TelegramChatMessage;
+        if (msg && msg.id) onMessage(msg);
+      } catch {
+        // ignore malformed frame
       }
     };
     es.addEventListener('message', handler);
