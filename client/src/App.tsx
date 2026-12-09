@@ -49,6 +49,7 @@ import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { isCircleAttachment, normalizeConversationPreview, resolveMessageVideoNote } from './utils/circleMedia';
 import { formatUserDisplayName, formatUserInitials } from './utils/userDisplay';
+import { applyAccentTokensToDom, VALID_THEME_ACCENTS } from './utils/horizonThemes';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -208,25 +209,32 @@ export function App() {
   const [themeAccent, setThemeAccent] = useState<ThemeAccent>(() => {
     try {
       const saved = localStorage.getItem('nexus_2_theme_accent') as ThemeAccent | null;
-      return saved === 'ocean' || saved === 'emerald' ? saved : 'default';
+      return saved && VALID_THEME_ACCENTS.has(saved) ? saved : 'default';
     } catch {
       return 'default';
     }
   });
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (themeAccent === 'default') {
-      root.removeAttribute('data-accent');
-    } else {
-      root.setAttribute('data-accent', themeAccent);
-    }
+    const syncAccent = () => {
+      const resolvedDark =
+        theme === 'dark' ||
+        (theme === 'system' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+      applyAccentTokensToDom(themeAccent, resolvedDark);
+    };
+    syncAccent();
     try {
       localStorage.setItem('nexus_2_theme_accent', themeAccent);
     } catch {
       // ignore storage quota errors
     }
-  }, [themeAccent]);
+    if (theme === 'system' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', syncAccent);
+      return () => mq.removeEventListener('change', syncAccent);
+    }
+    return undefined;
+  }, [theme, themeAccent]);
 
   // Workspace Data
   const [organizations, setOrganizations] = useState<Organization[]>([]);

@@ -3,7 +3,16 @@ import type { MessageReaction } from '../../server/src/interactionPreferences';
 export type Role = 'admin' | 'manager' | 'employee';
 export type OrgCategory = 'edu' | 'sales' | 'support' | 'other';
 export type ThemePreference = 'light' | 'dark' | 'system';
-export type ThemeAccent = 'default' | 'ocean' | 'emerald';
+export type ThemeAccent =
+  | 'default'
+  | 'violet'
+  | 'indigo'
+  | 'blue'
+  | 'teal'
+  | 'green'
+  | 'amber'
+  | 'red'
+  | 'pink';
 
 export interface User {
   id: string;

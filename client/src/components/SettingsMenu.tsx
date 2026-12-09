@@ -20,11 +20,7 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'system', label: 'Системная', icon: <Monitor size={14} /> },
 ];
 
-const ACCENT_OPTIONS: Array<{ value: ThemeAccent; label: string; swatch: string }> = [
-  { value: 'default', label: 'Стандарт', swatch: 'linear-gradient(135deg, #161719 50%, #e5e5de 50%)' },
-  { value: 'ocean', label: 'Океан', swatch: 'linear-gradient(135deg, #1d4ed8 50%, #93c5fd 50%)' },
-  { value: 'emerald', label: 'Изумруд', swatch: 'linear-gradient(135deg, #047857 50%, #6ee7b7 50%)' },
-];
+import { THEME_ACCENT_PRESETS } from '../utils/horizonThemes';
 
 export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   theme,
@@ -66,7 +62,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   }, [open]);
 
   const currentThemeLabel = THEME_OPTIONS.find((t) => t.value === theme)?.label ?? 'Системная';
-  const currentAccentLabel = ACCENT_OPTIONS.find((a) => a.value === themeAccent)?.label ?? 'Стандарт';
+  const currentAccentLabel = THEME_ACCENT_PRESETS.find((a) => a.value === themeAccent)?.label ?? 'Стандарт';
 
   return (
     <div ref={rootRef} style={{ position: 'relative' }}>
@@ -161,40 +157,45 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                     {accentsExpanded && (
                       <div
                         style={{
-                          padding: '3px 2px 4px 12px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
+                          padding: '4px 2px 4px 10px',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gap: 3,
                           borderLeft: '2px solid var(--border)',
                           marginLeft: 10,
                         }}
                       >
-                        {ACCENT_OPTIONS.map((acc) => (
+                        {THEME_ACCENT_PRESETS.map((acc) => (
                           <button
                             key={acc.value}
                             type="button"
                             role="menuitemradio"
                             aria-checked={themeAccent === acc.value}
                             className="nx-menu-item"
+                            style={{
+                              padding: '5px 7px',
+                              fontSize: 12,
+                              gridColumn: acc.value === 'default' ? '1 / -1' : undefined,
+                            }}
                             onClick={() => {
                               onChangeThemeAccent(acc.value);
                             }}
                           >
-                            <span className="nx-menu-item-left">
+                            <span className="nx-menu-item-left" style={{ gap: 6, minWidth: 0 }}>
                               <span
                                 aria-hidden="true"
                                 style={{
-                                  width: 13,
-                                  height: 13,
+                                  width: 12,
+                                  height: 12,
                                   borderRadius: '50%',
                                   background: acc.swatch,
                                   border: '1px solid var(--border-strong)',
                                   flex: 'none',
                                 }}
                               />
-                              <span>{acc.label}</span>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc.label}</span>
                             </span>
-                            {themeAccent === acc.value && <Check size={14} />}
+                            {themeAccent === acc.value && <Check size={12} style={{ flex: 'none' }} />}
                           </button>
                         ))}
                       </div>
