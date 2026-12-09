@@ -1088,7 +1088,8 @@ textarea:focus-visible {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 18px 20px;
+  container-type: inline-size;
+  padding: 18px clamp(14px, 3cqi, 32px);
   background: var(--bg-chat);
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 20px 20px;
@@ -1098,6 +1099,9 @@ textarea:focus-visible {
 }
 
 .nx-msg-row {
+  width: 100%;
+  max-width: 860px;
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1132,7 +1136,7 @@ textarea:focus-visible {
 }
 
 .nx-bubble {
-  max-width: min(540px, 82%);
+  max-width: min(560px, 78cqi);
   padding: 9px 13px;
   border-radius: var(--radius-lg);
   background: var(--bubble-in);
@@ -1149,11 +1153,32 @@ textarea:focus-visible {
   border-color: transparent;
 }
 
+.nx-msg-row.out .nx-bubble.nx-bubble-colleague {
+  background: var(--bg-panel);
+  color: var(--ink);
+  border-color: var(--border-strong, var(--border));
+}
+
+.nx-msg-row.out .nx-bubble.nx-bubble-colleague .nx-msg-meta {
+  color: var(--ink-muted);
+}
+
+.nx-colleague-sender {
+  color: var(--signal-green, var(--ink-secondary));
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
 .nx-bubble.sticker-bubble {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
   padding: 4px;
+}
+
+.nx-bubble.sticker-bubble .nx-msg-meta {
+  color: var(--ink-muted);
 }
 
 .nx-msg-row.highlighted .nx-bubble {
@@ -3805,4 +3830,116 @@ textarea:focus-visible {
     width: 178px;
     height: 178px;
   }
+}
+
+.nx-vnote-error-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  text-align: center;
+  background: rgba(10, 11, 13, 0.84);
+  color: #f3f4f2;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.nx-media-img {
+  cursor: zoom-in;
+}
+
+.nx-inspector-media {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nx-media-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 10, 14, 0.92);
+  backdrop-filter: blur(10px);
+  color: #f3f4f2;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+.nx-media-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 14, 18, 0.72);
+}
+
+.nx-media-viewer-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nx-media-viewer-title {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-media-viewer-size {
+  font-size: 11px;
+  color: rgba(243, 244, 242, 0.64);
+}
+
+.nx-media-viewer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.nx-media-viewer-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.nx-media-viewer-img,
+.nx-media-viewer-video {
+  max-width: min(94vw, 1040px);
+  max-height: calc(100dvh - 110px);
+  border-radius: 12px;
+  object-fit: contain;
+  background: #000000;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
+.nx-media-viewer-doc {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 28px 24px;
+  max-width: 340px;
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(22, 25, 31, 0.92);
+  text-align: center;
+}
+
+.nx-media-viewer-doc-name {
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-word;
 }

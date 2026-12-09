@@ -46,6 +46,9 @@ import { UserAvatar } from './components/UserAvatar';
 import { UserDirectoryModal } from './components/UserDirectoryModal';
 import { VideoNotePlayer } from './components/VideoNotePlayer';
 import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
+import { MediaViewerModal } from './components/MediaViewerModal';
+import { isCircleAttachment, normalizeConversationPreview, resolveMessageVideoNote } from './utils/circleMedia';
+import { formatUserDisplayName, formatUserInitials } from './utils/userDisplay';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -128,16 +131,22 @@ function getSenderToneIndex(key: string): number {
 
 function formatMessagePreviewText(msg: Message): string {
   if (msg.deletedAt) return 'Сообщение удалено';
-  if (msg.videoNote) return 'Видеокружок';
+  if (msg.videoNote || isCircleAttachment(msg.attachment)) return 'Видеокружок';
   if (msg.voice) return 'Голосовое сообщение';
   if (msg.stickerUrl) return 'Стикер';
   if (msg.attachment?.kind === 'video') return 'Видео';
   if (msg.attachment?.kind === 'image') return 'Фото';
   if (msg.attachment?.kind === 'document') {
-    if (/^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(msg.attachment.fileName)) return 'Видеокружок';
     return `Файл: ${msg.attachment.fileName}`;
   }
   return msg.text;
+}
+
+function upsertMessage(list: Message[], incoming: Message): Message[] {
+  if (list.some((m) => m.id === incoming.id)) {
+    return list.map((m) => (m.id === incoming.id ? { ...m, ...incoming } : m));
+  }
+  return [...list, incoming];
 }
 
 function nowLocalTimeLabel(): string {
@@ -230,6 +239,7 @@ export function App() {
   const [fullReactionId, setFullReactionId] = useState<string | null>(null);
   const [reactionDetailsId, setReactionDetailsId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [viewerMedia, setViewerMedia] = useState<MediaAttachment | null>(null);
   const [desktopDock, setDesktopDock] = useState(() => window.matchMedia?.('(min-width: 1000px)').matches ?? false);
   const reactionRequests = useRef(new Set<string>());
   const messagePointer = useRef<string | null>(null);
@@ -824,7 +834,7 @@ export function App() {
           if (targetConvId === currentActiveConvId) {
             setMessages((prev) => {
               if (prev.some((m) => m.id === normalizedMsg.id)) {
-                return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
+                return upsertMessage(prev, normalizedMsg);
               }
               // If an optimistic temp message is in flight in this tab, HTTP response will reconcile it cleanly
               if (pendingTempIdsRef.current.size > 0) return prev;
@@ -855,12 +865,7 @@ export function App() {
 
         // Foreign message from another participant: append directly in 0ms without GET /messages!
         if (targetConvId === currentActiveConvId) {
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === normalizedMsg.id)) {
-              return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
-            }
-            return [...prev, normalizedMsg];
-          });
+          setMessages((prev) => upsertMessage(prev, normalizedMsg));
           if (isOpenAndVisible) {
             void api.markConversationRead(targetConvId).catch(() => {});
           }
@@ -1300,7 +1305,7 @@ export function App() {
           text: i === 0 ? trimmedCaption : '',
           attachmentId: uploaded[i].id,
         });
-        setMessages((prev) => [...prev, res.message]);
+        setMessages((prev) => upsertMessage(prev, res.message));
         setConversations((prev) => prev.map((c) => (c.id === conversationId ? { ...c, ...res.conversation } : c)));
       }
       if (trimmedCaption && trimmedCaption === draft.trim()) {
@@ -1333,7 +1338,7 @@ export function App() {
         attachmentId: uploaded.attachment.id,
         replyToMessageId: replyToMsg?.id ?? null,
       });
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => upsertMessage(prev, res.message));
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
       setReplyToMsg(null);
     } finally {
@@ -1557,10 +1562,7 @@ export function App() {
             attachmentId: pendingAttachments[i].id,
             replyToMessageId: i === 0 ? replyToMsg?.id ?? null : null,
           });
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === res.message.id)) return prev;
-            return [...prev, res.message];
-          });
+          setMessages((prev) => upsertMessage(prev, res.message));
           setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
         }
       }
@@ -1579,16 +1581,22 @@ export function App() {
     }
   };
 
+  const sendingStickerRef = useRef(false);
+
   const handleSendSticker = async (sticker: Sticker) => {
-    if (!activeConv || activeConv.status === 'done') return;
+    if (!activeConv || activeConv.status === 'done' || sendingStickerRef.current) return;
+    sendingStickerRef.current = true;
+    const convId = activeConv.id;
     try {
-      const res = await api.sendMessage(activeConv.id, { stickerId: sticker.id });
-      setMessages((prev) => [...prev, res.message]);
-      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      const res = await api.sendMessage(convId, { stickerId: sticker.id });
+      setMessages((prev) => upsertMessage(prev, res.message));
+      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, ...res.conversation } : c)));
       setOpenPop(null);
       void loadStickers();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Не удалось отправить стикер.', 'error');
+    } finally {
+      sendingStickerRef.current = false;
     }
   };
 
@@ -1597,7 +1605,7 @@ export function App() {
     try {
       const res = await api.completeConversation(activeConv.id);
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => upsertMessage(prev, res.message));
       setDraft('');
       setPendingAttachments([]);
       setOpenPop(null);
@@ -2075,9 +2083,13 @@ export function App() {
                         <div className="nx-conv-row2">
                           <span className="nx-conv-preview">
                             {c.lastMessageDirection === 'out' && !c.lastMessageDeleted && c.lastMessagePreview && (
-                              <span className="nx-conv-you">Вы: </span>
+                              <span className="nx-conv-you">
+                                {c.channelType === 'direct' || c.isGroup || !c.ownerUserId || c.ownerUserId === user.id
+                                  ? 'Вы: '
+                                  : `${formatUserDisplayName(c.ownerName) || 'Сотрудник'}: `}
+                              </span>
                             )}
-                            {c.lastMessagePreview || 'Нет сообщений'}
+                            {normalizeConversationPreview(c.lastMessagePreview) || 'Нет сообщений'}
                           </span>
                           {c.unreadCount > 0 ? (
                             <span className="nx-unread-badge">{c.unreadCount}</span>
@@ -2174,11 +2186,11 @@ export function App() {
             onClick={() => setModal({ type: 'switch_user' })}
           >
             <div className="nx-avatar" style={{ width: 30, height: 30, fontSize: 11 }}>
-              {user.avatarInitials}
+              {formatUserInitials(user.avatarInitials, user.name)}
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {user.name}
+                {formatUserDisplayName(user.name, { email: user.email, globalRole: user.globalRole })}
               </div>
               <div className="nx-role-badge">{ROLE_LABELS[user.globalRole] || user.globalRole}</div>
             </div>
@@ -2637,41 +2649,46 @@ export function App() {
                     );
                   }
 
-                  const legacyCircleDoc =
-                    !m.videoNote &&
-                    m.attachment?.kind === 'document' &&
-                    /^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(m.attachment.fileName)
-                      ? m.attachment
-                      : null;
+                  const isCircleAtt = isCircleAttachment(m.attachment);
+                  const resolvedVideoNote = resolveMessageVideoNote(m);
                   const isStickerOnly = Boolean(
-                    (m.stickerUrl || m.videoNote || legacyCircleDoc) &&
+                    (m.stickerUrl || resolvedVideoNote) &&
                       !m.text &&
-                      (!m.attachment || Boolean(legacyCircleDoc)) &&
+                      (!m.attachment || isCircleAtt) &&
                       !m.deletedAt
                   );
                   const isDeleted = Boolean(m.deletedAt);
                   const isIncomingGroupMsg = isGroupChat && resolvedDirection === 'in';
+                  const isColleagueOutMsg =
+                    !isPeerChat &&
+                    resolvedDirection === 'out' &&
+                    Boolean(m.senderUserId) &&
+                    m.senderUserId !== user.id;
                   const senderMember = m.senderUserId
                     ? orgMembers.find((om) => om.userId === m.senderUserId)
                     : undefined;
-                  const resolvedSenderName = m.senderName || senderMember?.name || (isIncomingGroupMsg ? activeConv.name : '');
+                  const rawSenderName = m.senderName || senderMember?.name || (isIncomingGroupMsg ? activeConv.name : '');
+                  const resolvedSenderName = formatUserDisplayName(rawSenderName);
                   const resolvedSenderAvatar = m.senderAvatarUrl ?? null;
                   const resolvedSenderInitials =
-                    m.senderInitials || senderMember?.avatarInitials || getInitials(resolvedSenderName || 'УЧ');
+                    formatUserInitials(
+                      m.senderInitials || senderMember?.avatarInitials || getInitials(resolvedSenderName || 'УЧ'),
+                      rawSenderName
+                    );
                   const senderKey = resolveSenderKey(m);
                   const prevMsg = idx > 0 ? visibleMessages[idx - 1] : null;
                   const nextMsg = idx < visibleMessages.length - 1 ? visibleMessages[idx + 1] : null;
                   const prevSameSender =
-                    isIncomingGroupMsg &&
+                    (isIncomingGroupMsg || isColleagueOutMsg) &&
                     Boolean(prevMsg) &&
-                    resolveDirection(prevMsg!) === 'in' &&
+                    resolveDirection(prevMsg!) === resolvedDirection &&
                     resolveSenderKey(prevMsg!) === senderKey;
                   const nextSameSender =
                     isIncomingGroupMsg &&
                     Boolean(nextMsg) &&
                     resolveDirection(nextMsg!) === 'in' &&
                     resolveSenderKey(nextMsg!) === senderKey;
-                  const showSenderName = isIncomingGroupMsg && Boolean(resolvedSenderName) && !prevSameSender;
+                  const showSenderName = (isIncomingGroupMsg || isColleagueOutMsg) && Boolean(resolvedSenderName) && !prevSameSender;
                   const showSenderAvatar = isIncomingGroupMsg && !nextSameSender;
 
                   return (
@@ -2694,13 +2711,13 @@ export function App() {
                           ) : (
                             <div className="nx-group-msg-avatar nx-group-msg-avatar-spacer" aria-hidden="true" />
                           ))}
-                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
+                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''} ${isColleagueOutMsg ? 'nx-bubble-colleague' : ''}`}
                         onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
                         onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
                         onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
                         {showSenderName && (
-                          <div className={`nx-msg-sender-name nx-sender-tone-${getSenderToneIndex(senderKey)}`}>
-                            {resolvedSenderName}
+                          <div className={`nx-msg-sender-name ${isColleagueOutMsg ? 'nx-colleague-sender' : `nx-sender-tone-${getSenderToneIndex(senderKey)}`}`}>
+                            {isColleagueOutMsg ? `Сотрудник · ${resolvedSenderName}` : resolvedSenderName}
                           </div>
                         )}
 
@@ -2727,14 +2744,10 @@ export function App() {
                             </div>
                           )}
 
-                          {(m.videoNote || legacyCircleDoc) && (
+                          {resolvedVideoNote && (
                             <VideoNotePlayer
-                              url={m.videoNote ? m.videoNote.url : legacyCircleDoc!.url}
-                              durationSeconds={
-                                m.videoNote
-                                  ? m.videoNote.durationSeconds
-                                  : Math.max(1, Math.round(legacyCircleDoc!.durationSeconds || 5))
-                              }
+                              url={resolvedVideoNote.url}
+                              durationSeconds={resolvedVideoNote.durationSeconds}
                               sending={m.id.startsWith('temp_')}
                             />
                           )}
@@ -2758,10 +2771,12 @@ export function App() {
                               src={resolveAssetUrl(m.attachment.url)}
                               alt={m.attachment.fileName}
                               className="nx-media-img"
+                              data-no-double-reaction
+                              onClick={() => setViewerMedia(m.attachment!)}
                             />
                           )}
 
-                          {m.attachment?.kind === 'video' && (
+                          {m.attachment?.kind === 'video' && !isCircleAtt && (
                             <VideoMessagePlayer
                               src={m.attachment.url}
                               fileName={m.attachment.fileName}
@@ -2769,7 +2784,7 @@ export function App() {
                             />
                           )}
 
-                          {m.attachment?.kind === 'document' && !legacyCircleDoc && (
+                          {m.attachment?.kind === 'document' && !isCircleAtt && (
                             <div className="nx-doc-card" data-no-double-reaction>
                               <FileText size={18} style={{ flex: 'none' }} />
                               <div style={{ flex: 1, minWidth: 0 }}>
@@ -2889,7 +2904,7 @@ export function App() {
                               <span>Удалить</span>
                             </button>
                           )}
-                          {m.attachment && !legacyCircleDoc && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
+                          {m.attachment && !isCircleAtt && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
                             <a
                               href={resolveDownloadUrl(m.attachment.url)}
                               download={m.attachment.fileName}
@@ -3282,13 +3297,22 @@ export function App() {
             <button type="button" className="nx-btn nx-btn-sm" onClick={() => setModal({ type: 'rename_contact' })}>Переименовать контакт</button>
             {conversationMedia.length > 0 && <div>
               <div className="nx-section-label">Вложения</div>
-              {conversationMedia.map((media, i) => <a className="nx-inspector-media" key={`${media.id}-${i}`} href={resolveDownloadUrl(media.url)} download={media.fileName}>
-                <Download size={13} /> <span>{media.fileName}</span>
-              </a>)}
+              {conversationMedia.map((media, i) => (
+                <button
+                  type="button"
+                  className="nx-inspector-media"
+                  key={`${media.id}-${i}`}
+                  onClick={() => setViewerMedia(media)}
+                >
+                  <FileText size={13} /> <span>{isCircleAttachment(media) ? 'Видеокружок' : media.fileName}</span>
+                </button>
+              ))}
             </div>}
           </div>
         </aside>
       )}
+
+      {viewerMedia && <MediaViewerModal media={viewerMedia} onClose={() => setViewerMedia(null)} />}
 
       {settings && <InteractionDialog title={settings === 'interface' ? 'Управление интерфейсом' : 'Реакции на сообщения'} onClose={() => setSettings(null)}>
         {settings === 'interface'
@@ -3492,7 +3516,7 @@ export function App() {
           onClose={() => setModal(null)}
           onSubmit={async (v) => {
             const res = await api.recordIncoming(activeConv.id, v.text);
-            setMessages((prev) => [...prev, res.message]);
+            setMessages((prev) => upsertMessage(prev, res.message));
             setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
             if (res.reopened) pushToast('Диалог автоматически открыт после нового входящего сообщения.', 'info');
           }}
@@ -3687,7 +3711,9 @@ export function App() {
                   15-секундных передач.
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {demoUsers.map((u) => (
+                  {demoUsers.map((u) => {
+                    const displayName = formatUserDisplayName(u.name, { email: u.email, globalRole: u.globalRole });
+                    return (
                     <button
                       key={u.id}
                       type="button"
@@ -3696,17 +3722,18 @@ export function App() {
                       onClick={async () => {
                         setModal(null);
                         await bootstrapSession(u.id);
-                        pushToast(`Вы вошли как ${u.name} (${ROLE_LABELS[u.globalRole]}).`, 'info');
+                        pushToast(`Вы вошли как ${displayName} (${ROLE_LABELS[u.globalRole]}).`, 'info');
                       }}
                     >
                       <span>
-                        {u.name} ({u.email})
+                        {displayName} ({u.email})
                       </span>
                       <span className="mono" style={{ fontSize: 11 }}>
                         {ROLE_LABELS[u.globalRole]}
                       </span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             ) : (
