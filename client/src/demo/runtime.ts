@@ -7,6 +7,7 @@ import { TransferService } from '../../../server/src/services/transferService';
 import type { DatabaseState, User, Message, Conversation, Sticker } from '../../../server/src/types';
 import type { RealtimeHub } from '../../../server/src/realtime/wsHub';
 import { isReactionEmoji, parsePreferencesPatch } from '../../../server/src/interactionPreferences';
+import { matchFaqLocally } from '../../../server/src/support/knowledgeBase';
 
 type Event = { type: string; organizationId?: string; payload: unknown };
 const listeners = new Set<(event: Event) => void>();
@@ -331,6 +332,57 @@ export async function demoRequest(path: string, init: RequestInit = {}): Promise
       const sticker = await uploadSticker(file as File, packId, String(form?.get('name') || 'Стикер'));
       if (form?.get('addToFavorites') === 'true') store.updateUserStickerState(current().id, { favoriteIds: [...userState().favoriteIds, sticker.id] });
       result = { sticker, packs: packs() };
+    }
+  } else if (parts[0] === 'support') {
+    if (parts[1] === 'status' && method === 'GET') {
+      result = { aiMode: 'faq_fallback', model: 'demo-faq-v1', telegramConfigured: false };
+    } else if (parts[1] === 'ask' && method === 'POST') {
+      const q = String(body.question || '').trim();
+      if (q.length < 2) fail('Введите вопрос (минимум 2 символа).', 400);
+      const ticketId = `SUP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      const createdAt = now();
+      if (body.escalate) {
+        result = {
+          ticketId,
+          answer: `Демо-режим: обращение ${ticketId} помечено для отправки оператору в Telegram (в реальном сервере уходит через Telegram Bot API).`,
+          handledBy: 'operator_escalation',
+          category: 'manual_escalation',
+          confidence: 1,
+          escalatedToTelegram: true,
+          telegramSent: false,
+          telegramConfigured: false,
+          escalationReason: 'Пользователь запросил живого оператора',
+          createdAt,
+        };
+      } else {
+        const faq = matchFaqLocally(q);
+        if (faq.matched && faq.article) {
+          result = {
+            ticketId,
+            answer: faq.article.answer,
+            handledBy: 'faq_fallback',
+            category: faq.article.category,
+            confidence: faq.confidence,
+            escalatedToTelegram: false,
+            telegramSent: false,
+            telegramConfigured: false,
+            createdAt,
+          };
+        } else {
+          result = {
+            ticketId,
+            answer: `Вопрос требует специалиста (${ticketId}). В боевом режиме ИИ автоматически отправит карточку этого обращения оператору в Telegram.`,
+            handledBy: 'faq_fallback',
+            category: 'other',
+            confidence: faq.confidence,
+            escalatedToTelegram: true,
+            telegramSent: false,
+            telegramConfigured: false,
+            escalationReason: 'Сложный вопрос вне базового FAQ',
+            createdAt,
+          };
+        }
+      }
     }
   }
   if (result === undefined) fail('Эта операция недоступна в публичном демо', 404);

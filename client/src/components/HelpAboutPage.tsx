@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { WhatsAppStatus } from '../types';
 import { PublicDemoNotice } from './PublicDemoNotice';
+import { SupportAiPanel } from './SupportAiPanel';
 
 const LazyNexusAsciiExperience = lazy(() => import('./NexusAsciiExperience'));
 
@@ -164,10 +165,22 @@ export const HelpAboutPage: React.FC<HelpAboutPageProps> = ({ whatsappStatus, on
           </div>
         </section>
 
+        {/* AI Technical Support */}
+        <section className="nx-help-section" aria-labelledby="help-support-ai-heading">
+          <div className="nx-help-sec-head">
+            <span className="mono nx-help-sec-index">01 // ИИ-ТЕХПОДДЕРЖКА</span>
+            <h2 id="help-support-ai-heading" className="nx-help-sec-title">
+              Задайте вопрос ИИ или передайте оператору в Telegram
+            </h2>
+          </div>
+
+          <SupportAiPanel />
+        </section>
+
         {/* Platform Capabilities */}
         <section className="nx-help-section" aria-labelledby="help-capabilities-heading">
           <div className="nx-help-sec-head">
-            <span className="mono nx-help-sec-index">01 // ВОЗМОЖНОСТИ</span>
+            <span className="mono nx-help-sec-index">02 // ВОЗМОЖНОСТИ</span>
             <h2 id="help-capabilities-heading" className="nx-help-sec-title">
               Инструменты для ежедневной работы
             </h2>
@@ -192,7 +205,7 @@ export const HelpAboutPage: React.FC<HelpAboutPageProps> = ({ whatsappStatus, on
         {/* Short User Guide */}
         <section className="nx-help-section" aria-labelledby="help-guide-heading">
           <div className="nx-help-sec-head">
-            <span className="mono nx-help-sec-index">02 // КРАТКОЕ РУКОВОДСТВО</span>
+            <span className="mono nx-help-sec-index">03 // КРАТКОЕ РУКОВОДСТВО</span>
             <h2 id="help-guide-heading" className="nx-help-sec-title">
               Основные сценарии работы
             </h2>

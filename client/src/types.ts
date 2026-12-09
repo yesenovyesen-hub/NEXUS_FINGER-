@@ -260,3 +260,27 @@ export interface WhatsAppStatus {
   apiVersion: string;
   missingRequirements: string[];
 }
+
+export interface SupportStatus {
+  aiMode: 'gemini' | 'faq_fallback';
+  model: string;
+  telegramConfigured: boolean;
+}
+
+export interface SupportHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface SupportAskResult {
+  ticketId: string;
+  answer: string;
+  handledBy: 'gemini' | 'faq_fallback' | 'operator_escalation';
+  category: string;
+  confidence: number;
+  escalatedToTelegram: boolean;
+  telegramSent: boolean;
+  telegramConfigured: boolean;
+  escalationReason?: string;
+  createdAt: string;
+}

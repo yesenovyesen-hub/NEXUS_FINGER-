@@ -14,6 +14,9 @@ import type {
   ReactionChange,
   Sticker,
   StickerPack,
+  SupportAskResult,
+  SupportHistoryItem,
+  SupportStatus,
   ThemePreference,
   TransferAuditRecord,
   TransferRequest,
@@ -508,6 +511,15 @@ export const api = {
     }
   ) =>
     apiRequest<{ broadcast: Broadcast }>(`/api/organizations/${orgId}/broadcasts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // AI Technical Support
+  getSupportStatus: () => apiRequest<SupportStatus>('/api/support/status'),
+
+  askSupport: (payload: { question: string; history?: SupportHistoryItem[]; escalate?: boolean }) =>
+    apiRequest<SupportAskResult>('/api/support/ask', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
