@@ -611,18 +611,29 @@
   color: var(--ink);
   font-size: 16px;
 }
-.nx-reaction-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.nx-reaction-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 0; align-items: center; }
 .nx-reaction-chip {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 23px;
-  padding: 0 7px;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--bg-panel);
+  background: var(--bg-soft);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1;
+}
+.nx-msg-row.out .nx-bubble:not(.nx-bubble-colleague):not(.sticker-bubble) .nx-reaction-chip {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--bubble-out-ink);
+}
+:root[data-theme='dark']:not([data-accent]) .nx-msg-row.out .nx-bubble:not(.nx-bubble-colleague):not(.sticker-bubble) .nx-reaction-chip {
+  background: rgba(17, 17, 16, 0.1);
+  border-color: rgba(17, 17, 16, 0.22);
+  color: var(--bubble-out-ink);
 }
 .nx-reaction-chip span { font: 11px var(--font-mono); }
 .nx-reaction-chip[aria-pressed="true"], .nx-reaction-picker button[aria-pressed="true"] {

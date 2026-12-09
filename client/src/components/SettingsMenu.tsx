@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, BookOpen, Check, Monitor, Moon, MoreVertical, SlidersHorizontal, SmilePlus, Sun } from 'lucide-react';
-import type { ThemePreference } from '../types';
+import { Bell, BellOff, BookOpen, Check, ChevronRight, Monitor, Moon, MoreVertical, Palette, SlidersHorizontal, SmilePlus, Sun } from 'lucide-react';
+import type { ThemeAccent, ThemePreference } from '../types';
 import type { PushSupportState } from '../utils/pushNotifications';
 
 interface SettingsMenuProps {
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
+  themeAccent?: ThemeAccent;
+  onChangeThemeAccent?: (accent: ThemeAccent) => void;
   onOpenHelp: () => void;
   onOpenInteraction: (section: 'interface' | 'reactions') => void;
   pushState?: PushSupportState;
@@ -18,9 +20,17 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'system', label: 'Системная', icon: <Monitor size={14} /> },
 ];
 
+const ACCENT_OPTIONS: Array<{ value: ThemeAccent; label: string; swatch: string }> = [
+  { value: 'default', label: 'Стандарт', swatch: 'linear-gradient(135deg, #161719 50%, #e5e5de 50%)' },
+  { value: 'ocean', label: 'Океан', swatch: 'linear-gradient(135deg, #1d4ed8 50%, #93c5fd 50%)' },
+  { value: 'emerald', label: 'Изумруд', swatch: 'linear-gradient(135deg, #047857 50%, #6ee7b7 50%)' },
+];
+
 export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   theme,
   onChangeTheme,
+  themeAccent = 'default',
+  onChangeThemeAccent,
   onOpenHelp,
   onOpenInteraction,
   pushState,
@@ -28,6 +38,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [themeExpanded, setThemeExpanded] = useState(false);
+  const [accentsExpanded, setAccentsExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -36,12 +47,14 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
         setThemeExpanded(false);
+        setAccentsExpanded(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
         setThemeExpanded(false);
+        setAccentsExpanded(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -53,6 +66,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   }, [open]);
 
   const currentThemeLabel = THEME_OPTIONS.find((t) => t.value === theme)?.label ?? 'Системная';
+  const currentAccentLabel = ACCENT_OPTIONS.find((a) => a.value === themeAccent)?.label ?? 'Стандарт';
 
   return (
     <div ref={rootRef} style={{ position: 'relative' }}>
@@ -66,6 +80,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         onClick={() => {
           setOpen((v) => !v);
           setThemeExpanded(false);
+          setAccentsExpanded(false);
         }}
       >
         <MoreVertical size={17} />
@@ -86,7 +101,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                 <span>Тема</span>
               </span>
               <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                {currentThemeLabel}
+                {themeAccent !== 'default' ? `${currentThemeLabel} · ${currentAccentLabel}` : currentThemeLabel}
               </span>
             </button>
 
@@ -113,6 +128,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                       onChangeTheme(opt.value);
                       setOpen(false);
                       setThemeExpanded(false);
+                      setAccentsExpanded(false);
                     }}
                   >
                     <span className="nx-menu-item-left">
@@ -122,6 +138,69 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                     {theme === opt.value && <Check size={14} />}
                   </button>
                 ))}
+
+                {onChangeThemeAccent && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="nx-menu-item"
+                      onClick={() => setAccentsExpanded((v) => !v)}
+                      style={{ marginTop: 2 }}
+                    >
+                      <span className="nx-menu-item-left">
+                        <Palette size={14} />
+                        <span>Цветные темы</span>
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ink-muted)', fontSize: 11 }} className="mono">
+                        <span>{currentAccentLabel}</span>
+                        <ChevronRight size={13} style={{ transform: accentsExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 160ms ease' }} />
+                      </span>
+                    </button>
+
+                    {accentsExpanded && (
+                      <div
+                        style={{
+                          padding: '3px 2px 4px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                          borderLeft: '2px solid var(--border)',
+                          marginLeft: 10,
+                        }}
+                      >
+                        {ACCENT_OPTIONS.map((acc) => (
+                          <button
+                            key={acc.value}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={themeAccent === acc.value}
+                            className="nx-menu-item"
+                            onClick={() => {
+                              onChangeThemeAccent(acc.value);
+                            }}
+                          >
+                            <span className="nx-menu-item-left">
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: 13,
+                                  height: 13,
+                                  borderRadius: '50%',
+                                  background: acc.swatch,
+                                  border: '1px solid var(--border-strong)',
+                                  flex: 'none',
+                                }}
+                              />
+                              <span>{acc.label}</span>
+                            </span>
+                            {themeAccent === acc.value && <Check size={14} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 
@@ -166,6 +245,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
               onClick={() => {
                 setOpen(false);
                 setThemeExpanded(false);
+                setAccentsExpanded(false);
                 onOpenHelp();
               }}
             >

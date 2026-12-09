@@ -89,6 +89,7 @@ import type {
   ReactionChange,
   Sticker,
   StickerPack,
+  ThemeAccent,
   ThemePreference,
   TransferAuditRecord,
   TransferRequest,
@@ -204,6 +205,28 @@ export function App() {
       return 'system';
     }
   });
+  const [themeAccent, setThemeAccent] = useState<ThemeAccent>(() => {
+    try {
+      const saved = localStorage.getItem('nexus_2_theme_accent') as ThemeAccent | null;
+      return saved === 'ocean' || saved === 'emerald' ? saved : 'default';
+    } catch {
+      return 'default';
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (themeAccent === 'default') {
+      root.removeAttribute('data-accent');
+    } else {
+      root.setAttribute('data-accent', themeAccent);
+    }
+    try {
+      localStorage.setItem('nexus_2_theme_accent', themeAccent);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [themeAccent]);
 
   // Workspace Data
   const [organizations, setOrganizations] = useState<Organization[]>([]);
@@ -1906,6 +1929,8 @@ export function App() {
               <SettingsMenu
                 theme={theme}
                 onChangeTheme={handleChangeTheme}
+                themeAccent={themeAccent}
+                onChangeThemeAccent={setThemeAccent}
                 onOpenHelp={openHelpPage}
                 onOpenInteraction={setSettings}
                 pushState={demoUsers.length === 0 ? pushState : undefined}
@@ -2815,23 +2840,31 @@ export function App() {
                       )}
 
                       <div className="nx-msg-footer">
-                        <span className="nx-msg-meta">
-                          {m.pinned && <Pin size={10} />}
-                          {m.editedAt && !isDeleted && <span>изм.</span>}
-                          {resolvedDirection === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
-                          <span>{m.timeLabel}</span>
-                        </span>
-                        {resolvedDirection === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
-                          <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
+                        {!isDeleted && (
+                          <ReactionChips
+                            reactions={m.reactions || []}
+                            currentId={user.id}
+                            names={reactorNames}
+                            onSelect={(emoji) => void reactToMessage(m, emoji)}
+                          />
                         )}
+                        <span className="nx-msg-footer-right">
+                          <span className="nx-msg-meta">
+                            {m.pinned && <Pin size={10} />}
+                            {m.editedAt && !isDeleted && <span>изм.</span>}
+                            {resolvedDirection === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
+                            <span>{m.timeLabel}</span>
+                          </span>
+                          {resolvedDirection === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
+                            <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
+                          )}
+                        </span>
                       </div>
                     </div>
                     </div>
 
                     {!isDeleted && (
                       <>
-                        <ReactionChips reactions={m.reactions || []} currentId={user.id} names={reactorNames}
-                          onSelect={(emoji) => void reactToMessage(m, emoji)} />
                         <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
                           <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
                             open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}
