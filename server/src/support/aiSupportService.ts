@@ -231,7 +231,7 @@ export class AiSupportService {
               'x-goog-api-key': this.geminiApiKey,
             },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(12000),
+            signal: AbortSignal.timeout(25000),
           });
 
           if (!resp.ok) {
