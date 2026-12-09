@@ -12,6 +12,7 @@ import {
   hasRoleAtLeast,
   signToken,
   verifyPassword,
+  verifyToken,
   type AuthenticatedRequest,
 } from './auth/authService.js';
 import type { NexusStore } from './db/store.js';
@@ -24,6 +25,8 @@ import {
   type MediaStorageAdapter,
 } from './storage/mediaStorage.js';
 import { WhatsAppBusinessClient } from './whatsapp/whatsappClient.js';
+import { AiSupportService } from './support/aiSupportService.js';
+import { SupportStore } from './support/supportStore.js';
 import { WebPushService } from './push/webPushService.js';
 import { verifyGoogleIdToken, type VerifiedGoogleIdentity } from './auth/googleAuth.js';
 import type { BroadcastRecipient, Conversation, MediaAttachment, Message, Sticker } from './types.js';
@@ -75,6 +78,7 @@ export interface NexusAppContext {
   storage: MediaStorageAdapter;
   transfers: TransferService;
   whatsapp: WhatsAppBusinessClient;
+  aiSupport: AiSupportService;
 }
 
 export function createNexusApp(deps: {
@@ -82,10 +86,13 @@ export function createNexusApp(deps: {
   hub: RealtimeHub;
   storage: MediaStorageAdapter;
   whatsapp?: WhatsAppBusinessClient;
+  aiSupport?: AiSupportService;
   verifyGoogleToken?: (idToken: string, expectedClientId: string) => Promise<VerifiedGoogleIdentity>;
 }): NexusAppContext {
   const { store, hub, storage } = deps;
   const whatsapp = deps.whatsapp ?? new WhatsAppBusinessClient();
+  const supportStore = new SupportStore(store.getPgPool());
+  const aiSupport = deps.aiSupport ?? new AiSupportService({ supportStore });
   const webPush = new WebPushService(store);
   const transfers = new TransferService(store, hub);
   const googleVerifier = deps.verifyGoogleToken ?? verifyGoogleIdToken;
@@ -2903,6 +2910,154 @@ export function createNexusApp(deps: {
     res.status(200).json({ received: true, processed });
   });
 
+  // ===========================================================================
+  // 12. AI Technical Support (Gemini + FAQ fallback + Telegram escalation)
+  // ===========================================================================
+  const supportRateWindowMs = 60_000;
+  const supportRateMax = 15;
+  const supportRateBuckets = new Map<string, number[]>();
+
+  const supportAskSchema = z.object({
+    sessionId: z.string().trim().min(4).max(80).optional(),
+    question: z.string().trim().min(2, 'Введите вопрос (минимум 2 символа).').max(2000, 'Вопрос слишком длинный (максимум 2000 символов).'),
+    escalate: z.boolean().optional().default(false),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant', 'operator']),
+          text: z.string().trim().min(1).max(1500),
+        })
+      )
+      .max(6)
+      .optional()
+      .default([]),
+  });
+
+  const supportFeedbackSchema = z.object({
+    ticketId: z.string().trim().regex(/^SUP-[A-F0-9]{6}$/i, 'Некорректный ID тикета.'),
+    helpful: z.boolean(),
+  });
+
+  app.get('/api/support/status', (_req, res) => {
+    res.json(aiSupport.getStatus());
+  });
+
+  app.get('/api/support/history', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!sessionId || sessionId.length < 4 || sessionId.length > 80) {
+      res.json({ messages: [] });
+      return;
+    }
+    const messages = await aiSupport.getHistory(sessionId);
+    res.json({ messages });
+  });
+
+  app.get('/api/support/stream', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!sessionId || sessionId.length < 4 || sessionId.length > 80) {
+      res.status(400).json({ error: 'Invalid sessionId.' });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const unsubscribe = aiSupport.subscribeSession(sessionId, (msg) => {
+      res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25_000);
+    heartbeat.unref?.();
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
+  });
+
+  app.post('/api/support/feedback', async (req, res) => {
+    const parsed = supportFeedbackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Некорректный запрос.' });
+      return;
+    }
+    const result = await aiSupport.submitFeedback({
+      ticketId: parsed.data.ticketId.toUpperCase(),
+      helpful: parsed.data.helpful,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/support/telegram/webhook', async (req, res) => {
+    const secretHeader =
+      typeof req.headers['x-telegram-bot-api-secret-token'] === 'string'
+        ? req.headers['x-telegram-bot-api-secret-token']
+        : undefined;
+    if (!aiSupport.getTelegramNotifier().verifyWebhookSecret(secretHeader)) {
+      res.status(401).json({ error: 'Invalid Telegram webhook secret.' });
+      return;
+    }
+    try {
+      const outcome = await aiSupport.handleTelegramWebhook(req.body || {});
+      res.status(200).json({ ok: true, ...outcome });
+    } catch (err) {
+      console.error('[NEXUS AI SUPPORT] Telegram webhook error:', err);
+      res.status(200).json({ ok: false });
+    }
+  });
+
+  app.post('/api/support/ask', async (req, res) => {
+    const parsed = supportAskSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const firstError = parsed.error.issues[0]?.message || 'Некорректные данные запроса.';
+      res.status(400).json({ error: firstError });
+      return;
+    }
+
+    // Optional auth: attach real user profile when logged in
+    let currentUser: { id: string; name: string; email?: string | null; username?: string | null } | undefined;
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    if (authHeader.startsWith('Bearer ')) {
+      const payload = verifyToken(authHeader.slice(7).trim());
+      if (payload) {
+        const u = store.getUserById(payload.sub);
+        if (u) {
+          currentUser = { id: u.id, name: u.name, email: u.email, username: u.username ?? null };
+        }
+      }
+    }
+
+    // Simple per-user / per-IP sliding window rate limiter
+    const rateKey = currentUser?.id || req.ip || 'anonymous';
+    const nowMs = Date.now();
+    const recent = (supportRateBuckets.get(rateKey) || []).filter((ts) => nowMs - ts < supportRateWindowMs);
+    if (recent.length >= supportRateMax) {
+      res.status(429).json({ error: 'Слишком много запросов в техподдержку. Подождите минуту и попробуйте снова.' });
+      return;
+    }
+    recent.push(nowMs);
+    supportRateBuckets.set(rateKey, recent);
+
+    const result = await aiSupport.ask({
+      sessionId: parsed.data.sessionId,
+      question: parsed.data.question,
+      history: parsed.data.history,
+      escalate: parsed.data.escalate,
+      user: currentUser,
+    });
+
+    res.json(result);
+  });
+
   // Global error handler
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
@@ -2913,5 +3068,5 @@ export function createNexusApp(deps: {
     res.status(500).json({ error: 'Внутренняя ошибка сервера NEXUS.' });
   });
 
-  return { app, store, hub, storage, transfers, whatsapp };
+  return { app, store, hub, storage, transfers, whatsapp, aiSupport };
 }

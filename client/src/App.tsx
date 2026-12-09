@@ -2743,7 +2743,7 @@ export function App() {
                     <div
                       key={m.id}
                       id={`msg-${m.id}`}
-                      className={`nx-msg-row ${resolvedDirection} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                      className={`nx-msg-row ${resolvedDirection} ${prevSameSender ? 'same-sender' : ''} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
                     >
                       <div className={isIncomingGroupMsg ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
                         {isIncomingGroupMsg &&
