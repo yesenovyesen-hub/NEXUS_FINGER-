@@ -131,7 +131,7 @@ export class AiSupportService {
 
   constructor(config?: AiSupportServiceConfig) {
     this.geminiApiKey = (config?.geminiApiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
-    this.geminiModel = (config?.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-flash-latest').trim() || 'gemini-flash-latest';
+    this.geminiModel = (config?.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-flash-lite-latest').trim() || 'gemini-flash-lite-latest';
     this.fetchImpl = config?.fetchImpl ?? fetch;
     this.telegram = config?.telegramNotifier ?? new TelegramSupportNotifier({ fetchImpl: this.fetchImpl });
   }
@@ -148,8 +148,12 @@ export class AiSupportService {
     };
   }
 
-  private async discoverAvailableFlashModel(): Promise<string | null> {
-    if (this.resolvedModelCache && this.resolvedModelCache.expiresAt > Date.now()) {
+  private async discoverAvailableFlashModel(excludeModel?: string): Promise<string | null> {
+    if (
+      this.resolvedModelCache &&
+      this.resolvedModelCache.expiresAt > Date.now() &&
+      this.resolvedModelCache.model !== excludeModel
+    ) {
       return this.resolvedModelCache.model;
     }
     try {
@@ -164,11 +168,16 @@ export class AiSupportService {
       };
       const candidates = (data.models || [])
         .filter((m) => m.name && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-        .map((m) => String(m.name).replace(/^models\//, ''));
+        .map((m) => String(m.name).replace(/^models\//, ''))
+        .filter((n) => n !== excludeModel);
+
+      const flashCandidates = candidates.filter((n) => /gemini-.*flash/i.test(n) && !/image|audio|tts|live|exp/i.test(n));
+      console.log(`[NEXUS AI SUPPORT] Available Flash models: ${flashCandidates.slice(0, 8).join(', ')}`);
 
       const preferred =
-        candidates.find((n) => /gemini-.*flash(?!.*8b|.*lite|.*image|.*audio|.*tts)/i.test(n)) ||
-        candidates.find((n) => /gemini-.*flash/i.test(n)) ||
+        flashCandidates.find((n) => /flash-lite/i.test(n)) ||
+        flashCandidates.find((n) => /2\.0-flash/i.test(n)) ||
+        flashCandidates[0] ||
         candidates.find((n) => /gemini-/i.test(n));
 
       if (preferred) {
@@ -285,7 +294,7 @@ export class AiSupportService {
           primary.errorDetail ? `, ${primary.errorDetail}` : ''
         }); trying discovered Flash model...`
       );
-      const discovered = await this.discoverAvailableFlashModel();
+      const discovered = await this.discoverAvailableFlashModel(this.geminiModel);
       if (discovered && discovered !== this.geminiModel) {
         const retry = await callModel(discovered, true);
         if (retry.decision) return retry.decision;
