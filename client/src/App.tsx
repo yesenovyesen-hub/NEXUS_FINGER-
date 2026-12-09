@@ -2849,19 +2849,23 @@ export function App() {
                           <button
                             type="button"
                             className="nx-msg-act-btn"
+                            title="Ответить"
+                            aria-label="Ответить"
                             onClick={() => {
                               setEditingMsg(null);
                               setReplyToMsg(m);
                               textareaRef.current?.focus();
                             }}
                           >
-                            <Reply size={11} />
-                            <span>Ответить</span>
+                            <Reply size={13} />
+                            <span className="nx-msg-act-label">Ответить</span>
                           </button>
                           {m.senderUserId === user.id && m.text && (
                             <button
                               type="button"
                               className="nx-msg-act-btn"
+                              title="Изменить"
+                              aria-label="Изменить"
                               onClick={() => {
                                 setReplyToMsg(null);
                                 setEditingMsg(m);
@@ -2869,47 +2873,55 @@ export function App() {
                                 textareaRef.current?.focus();
                               }}
                             >
-                              <Pencil size={11} />
-                              <span>Изменить</span>
+                              <Pencil size={13} />
+                              <span className="nx-msg-act-label">Изменить</span>
                             </button>
                           )}
                           {m.text && (
                             <button
                               type="button"
                               className="nx-msg-act-btn"
+                              title="Копировать"
+                              aria-label="Копировать"
                               onClick={() => {
                                 void navigator.clipboard?.writeText(m.text).catch(() => {});
                                 pushToast('Текст скопирован.', 'info');
                               }}
                             >
-                              <Copy size={11} />
-                              <span>Копировать</span>
+                              <Copy size={13} />
+                              <span className="nx-msg-act-label">Копировать</span>
                             </button>
                           )}
                           <button
                             type="button"
                             className="nx-msg-act-btn"
+                            title={m.pinned ? 'Открепить' : 'Закрепить'}
+                            aria-label={m.pinned ? 'Открепить' : 'Закрепить'}
                             onClick={() => void handlePinMessage(m.pinned ? null : m.id)}
                           >
-                            <Pin size={11} />
-                            <span>{m.pinned ? 'Открепить' : 'Закрепить'}</span>
+                            <Pin size={13} />
+                            <span className="nx-msg-act-label">{m.pinned ? 'Открепить' : 'Закрепить'}</span>
                           </button>
                           <button
                             type="button"
                             className="nx-msg-act-btn"
+                            title="Переслать"
+                            aria-label="Переслать"
                             onClick={() => setModal({ type: 'forward', message: m })}
                           >
-                            <Forward size={11} />
-                            <span>Переслать</span>
+                            <Forward size={13} />
+                            <span className="nx-msg-act-label">Переслать</span>
                           </button>
                           {(m.senderUserId === user.id || user.globalRole === 'admin') && (
                             <button
                               type="button"
-                              className="nx-msg-act-btn"
+                              className="nx-msg-act-btn is-danger"
+                              title="Удалить"
+                              aria-label="Удалить"
                               onClick={() => void handleDeleteMessage(m)}
                             >
-                              <Trash2 size={11} />
-                              <span>Удалить</span>
+                              <Trash2 size={13} />
+                              <span className="nx-msg-act-label">Удалить</span>
                             </button>
                           )}
                           {m.attachment && !isCircleAtt && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (

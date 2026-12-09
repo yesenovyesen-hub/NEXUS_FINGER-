@@ -1089,7 +1089,7 @@ textarea:focus-visible {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   container-type: inline-size;
-  padding: 16px clamp(14px, 3cqi, 32px) 34px;
+  padding: 16px clamp(14px, 3cqi, 32px) 18px;
   background: var(--bg-chat);
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 20px 20px;
@@ -1248,27 +1248,60 @@ textarea:focus-visible {
   opacity: 0.68;
 }
 
-.nx-msg-actions {
-  display: flex;
+.nx-msg-act-btn {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
-  margin-top: 3px;
-  opacity: 0;
-  transition: opacity 140ms ease;
+  cursor: pointer;
 }
 
-@media (hover: hover) {
+.nx-msg-act-btn:hover {
+  background: var(--bg-soft);
+  color: var(--ink);
+}
+
+.nx-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 3px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  flex: none;
+}
+
+@media (hover: hover) and (min-width: 641px) {
+  .nx-msg-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .nx-msg-row.out {
+    flex-direction: row-reverse;
+    align-items: center;
+  }
+
+  .nx-msg-row.sys {
+    justify-content: center;
+  }
+
   .nx-msg-actions {
-    position: absolute;
-    top: calc(100% + 2px);
-    left: 0;
+    position: relative;
     margin-top: 0;
     z-index: 6;
     pointer-events: none;
-  }
-
-  .nx-msg-row.out .nx-msg-actions {
-    left: auto;
-    right: 0;
   }
 
   .nx-msg-row:hover .nx-msg-actions,
@@ -1280,30 +1313,37 @@ textarea:focus-visible {
 
   .nx-msg-row:hover,
   .nx-msg-row:focus-within {
-    z-index: 8;
+    z-index: 10;
+  }
+
+  .nx-msg-act-label {
+    display: none;
+  }
+
+  .nx-msg-act-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+  }
+
+  .nx-msg-act-btn:hover {
+    background: var(--bg-soft);
+    color: var(--ink);
+  }
+
+  .nx-msg-act-btn.is-danger:hover {
+    color: var(--signal-red, #ef4444);
+    background: color-mix(in srgb, var(--signal-red, #ef4444) 12%, transparent);
   }
 }
 
 .nx-msg-row:hover .nx-msg-actions,
 .nx-msg-row:focus-within .nx-msg-actions {
   opacity: 1;
-}
-
-.nx-msg-act-btn {
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  color: var(--ink-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.nx-msg-act-btn:hover {
-  background: var(--bg-soft);
-  color: var(--ink);
 }
 
 .nx-media-img {

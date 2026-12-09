@@ -588,9 +588,8 @@
 .nx-reaction-picker button:hover { background: var(--bg-soft); }
 .nx-reaction-picker button:active { transform: scale(.96); }
 
-.nx-msg-actions { flex-wrap: wrap; }
-@media (hover: none) { .nx-msg-actions { position: relative; } }
-.nx-msg-actions[data-reactions-open="true"] { opacity: 1; z-index: 5; }
+.nx-msg-actions { position: relative; flex-wrap: nowrap; }
+.nx-msg-actions[data-reactions-open="true"] { opacity: 1; z-index: 15; }
 .nx-reaction-picker {
   display: flex;
   gap: 2px;
