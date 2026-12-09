@@ -193,7 +193,7 @@ export class AiSupportService {
           .join('\n')}\n</conversation_history>\n\n`
       : '';
 
-    const payload = {
+    const buildPayload = (disableThinking: boolean) => ({
       systemInstruction: {
         parts: [{ text: buildSystemInstruction() }],
       },
@@ -212,90 +212,88 @@ export class AiSupportService {
         maxOutputTokens: 700,
         responseMimeType: 'application/json',
         responseSchema: GEMINI_RESPONSE_SCHEMA,
+        ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
       },
-    };
+    });
 
-    const callModel = async (modelName: string): Promise<{ status: number; decision: GeminiDecision | null; errorDetail?: string }> => {
+    const callModel = async (
+      modelName: string,
+      disableThinking = true
+    ): Promise<{ status: number; decision: GeminiDecision | null; errorDetail?: string }> => {
       const cleanModel = modelName.replace(/^models\//, '');
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         cleanModel
       )}:generateContent`;
 
-      const maxAttempts = 2;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-          const resp = await this.fetchImpl(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': this.geminiApiKey,
-            },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(25000),
-          });
+      try {
+        const resp = await this.fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.geminiApiKey,
+          },
+          body: JSON.stringify(buildPayload(disableThinking)),
+          signal: AbortSignal.timeout(14000),
+        });
 
-          if (!resp.ok) {
-            const retryable = resp.status === 429 || resp.status >= 500;
-            let errorDetail = '';
-            try {
-              const errJson = (await resp.json()) as { error?: { message?: string } };
-              errorDetail = errJson?.error?.message ? errJson.error.message.slice(0, 200) : '';
-            } catch {
-              // ignore non-json error body
-            }
-            if (!retryable || attempt === maxAttempts) {
-              return { status: resp.status, decision: null, errorDetail };
-            }
-          } else {
-            const raw = (await resp.json()) as {
-              candidates?: Array<{
-                finishReason?: string;
-                content?: { parts?: Array<{ text?: string }> };
-              }>;
-            };
-            const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text) return { status: 200, decision: null, errorDetail: 'Empty Gemini response' };
-            const parsedJson = JSON.parse(text);
-            const validated = GeminiDecisionSchema.safeParse(parsedJson);
-            if (validated.success) {
-              this.resolvedModelCache = { model: cleanModel, expiresAt: Date.now() + 60 * 60 * 1000 };
-              return { status: 200, decision: validated.data };
-            }
-            return { status: 200, decision: null, errorDetail: 'JSON schema validation failed' };
+        if (!resp.ok) {
+          let errorDetail = '';
+          try {
+            const errJson = (await resp.json()) as { error?: { message?: string } };
+            errorDetail = errJson?.error?.message ? errJson.error.message.slice(0, 200) : '';
+          } catch {
+            // ignore non-json error body
           }
-        } catch (err) {
-          if (attempt === maxAttempts) {
-            return {
-              status: 0,
-              decision: null,
-              errorDetail: err instanceof Error ? err.message : 'unknown network error',
-            };
+          // If the model rejects thinkingConfig with 400, retry once without thinkingConfig
+          if (resp.status === 400 && disableThinking && /thinking/i.test(errorDetail)) {
+            return callModel(cleanModel, false);
           }
+          return { status: resp.status, decision: null, errorDetail };
         }
 
-        const backoffMs = 350 * attempt + Math.floor(Math.random() * 150);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        const raw = (await resp.json()) as {
+          candidates?: Array<{
+            finishReason?: string;
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+        const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!text) return { status: 200, decision: null, errorDetail: 'Empty Gemini response' };
+        const parsedJson = JSON.parse(text);
+        const validated = GeminiDecisionSchema.safeParse(parsedJson);
+        if (validated.success) {
+          this.resolvedModelCache = { model: cleanModel, expiresAt: Date.now() + 60 * 60 * 1000 };
+          return { status: 200, decision: validated.data };
+        }
+        return { status: 200, decision: null, errorDetail: 'JSON schema validation failed' };
+      } catch (err) {
+        return {
+          status: 0,
+          decision: null,
+          errorDetail: err instanceof Error ? err.message : 'unknown network error',
+        };
       }
-      return { status: 0, decision: null };
     };
 
-    const primary = await callModel(this.geminiModel);
+    const primary = await callModel(this.geminiModel, true);
     if (primary.decision) return primary.decision;
 
-    // If the configured model returned 404 (retired/unavailable), auto-discover an available Flash model
-    if (primary.status === 404) {
+    // On 404 or timeout, auto-discover an available fast Flash model from /v1beta/models
+    if (primary.status === 404 || primary.status === 0) {
       console.warn(
-        `[NEXUS AI SUPPORT] Gemini model "${this.geminiModel}" returned 404${
-          primary.errorDetail ? ` (${primary.errorDetail})` : ''
-        }; discovering available Flash model...`
+        `[NEXUS AI SUPPORT] Gemini model "${this.geminiModel}" failed (status=${primary.status}${
+          primary.errorDetail ? `, ${primary.errorDetail}` : ''
+        }); trying discovered Flash model...`
       );
       const discovered = await this.discoverAvailableFlashModel();
       if (discovered && discovered !== this.geminiModel) {
-        const retry = await callModel(discovered);
+        const retry = await callModel(discovered, true);
         if (retry.decision) return retry.decision;
-      } else if (discovered) {
-        const retry = await callModel(discovered);
-        if (retry.decision) return retry.decision;
+        console.warn(
+          `[NEXUS AI SUPPORT] Discovered model "${discovered}" failed (status=${retry.status}${
+            retry.errorDetail ? `, ${retry.errorDetail}` : ''
+          }), falling back to local FAQ.`
+        );
       }
     } else {
       console.warn(
