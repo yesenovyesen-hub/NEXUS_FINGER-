@@ -48,6 +48,7 @@ import { VideoNotePlayer } from './components/VideoNotePlayer';
 import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { isCircleAttachment, normalizeConversationPreview, resolveMessageVideoNote } from './utils/circleMedia';
+import { formatUserDisplayName, formatUserInitials } from './utils/userDisplay';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -2082,7 +2083,11 @@ export function App() {
                         <div className="nx-conv-row2">
                           <span className="nx-conv-preview">
                             {c.lastMessageDirection === 'out' && !c.lastMessageDeleted && c.lastMessagePreview && (
-                              <span className="nx-conv-you">Вы: </span>
+                              <span className="nx-conv-you">
+                                {c.channelType === 'direct' || c.isGroup || !c.ownerUserId || c.ownerUserId === user.id
+                                  ? 'Вы: '
+                                  : `${formatUserDisplayName(c.ownerName) || 'Сотрудник'}: `}
+                              </span>
                             )}
                             {normalizeConversationPreview(c.lastMessagePreview) || 'Нет сообщений'}
                           </span>
@@ -2181,11 +2186,11 @@ export function App() {
             onClick={() => setModal({ type: 'switch_user' })}
           >
             <div className="nx-avatar" style={{ width: 30, height: 30, fontSize: 11 }}>
-              {user.avatarInitials}
+              {formatUserInitials(user.avatarInitials, user.name)}
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {user.name}
+                {formatUserDisplayName(user.name, { email: user.email, globalRole: user.globalRole })}
               </div>
               <div className="nx-role-badge">{ROLE_LABELS[user.globalRole] || user.globalRole}</div>
             </div>
@@ -2654,27 +2659,36 @@ export function App() {
                   );
                   const isDeleted = Boolean(m.deletedAt);
                   const isIncomingGroupMsg = isGroupChat && resolvedDirection === 'in';
+                  const isColleagueOutMsg =
+                    !isPeerChat &&
+                    resolvedDirection === 'out' &&
+                    Boolean(m.senderUserId) &&
+                    m.senderUserId !== user.id;
                   const senderMember = m.senderUserId
                     ? orgMembers.find((om) => om.userId === m.senderUserId)
                     : undefined;
-                  const resolvedSenderName = m.senderName || senderMember?.name || (isIncomingGroupMsg ? activeConv.name : '');
+                  const rawSenderName = m.senderName || senderMember?.name || (isIncomingGroupMsg ? activeConv.name : '');
+                  const resolvedSenderName = formatUserDisplayName(rawSenderName);
                   const resolvedSenderAvatar = m.senderAvatarUrl ?? null;
                   const resolvedSenderInitials =
-                    m.senderInitials || senderMember?.avatarInitials || getInitials(resolvedSenderName || 'УЧ');
+                    formatUserInitials(
+                      m.senderInitials || senderMember?.avatarInitials || getInitials(resolvedSenderName || 'УЧ'),
+                      rawSenderName
+                    );
                   const senderKey = resolveSenderKey(m);
                   const prevMsg = idx > 0 ? visibleMessages[idx - 1] : null;
                   const nextMsg = idx < visibleMessages.length - 1 ? visibleMessages[idx + 1] : null;
                   const prevSameSender =
-                    isIncomingGroupMsg &&
+                    (isIncomingGroupMsg || isColleagueOutMsg) &&
                     Boolean(prevMsg) &&
-                    resolveDirection(prevMsg!) === 'in' &&
+                    resolveDirection(prevMsg!) === resolvedDirection &&
                     resolveSenderKey(prevMsg!) === senderKey;
                   const nextSameSender =
                     isIncomingGroupMsg &&
                     Boolean(nextMsg) &&
                     resolveDirection(nextMsg!) === 'in' &&
                     resolveSenderKey(nextMsg!) === senderKey;
-                  const showSenderName = isIncomingGroupMsg && Boolean(resolvedSenderName) && !prevSameSender;
+                  const showSenderName = (isIncomingGroupMsg || isColleagueOutMsg) && Boolean(resolvedSenderName) && !prevSameSender;
                   const showSenderAvatar = isIncomingGroupMsg && !nextSameSender;
 
                   return (
@@ -2697,13 +2711,13 @@ export function App() {
                           ) : (
                             <div className="nx-group-msg-avatar nx-group-msg-avatar-spacer" aria-hidden="true" />
                           ))}
-                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''}`}
+                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''} ${isColleagueOutMsg ? 'nx-bubble-colleague' : ''}`}
                         onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
                         onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
                         onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
                         {showSenderName && (
-                          <div className={`nx-msg-sender-name nx-sender-tone-${getSenderToneIndex(senderKey)}`}>
-                            {resolvedSenderName}
+                          <div className={`nx-msg-sender-name ${isColleagueOutMsg ? 'nx-colleague-sender' : `nx-sender-tone-${getSenderToneIndex(senderKey)}`}`}>
+                            {isColleagueOutMsg ? `Сотрудник · ${resolvedSenderName}` : resolvedSenderName}
                           </div>
                         )}
 
@@ -3697,7 +3711,9 @@ export function App() {
                   15-секундных передач.
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {demoUsers.map((u) => (
+                  {demoUsers.map((u) => {
+                    const displayName = formatUserDisplayName(u.name, { email: u.email, globalRole: u.globalRole });
+                    return (
                     <button
                       key={u.id}
                       type="button"
@@ -3706,17 +3722,18 @@ export function App() {
                       onClick={async () => {
                         setModal(null);
                         await bootstrapSession(u.id);
-                        pushToast(`Вы вошли как ${u.name} (${ROLE_LABELS[u.globalRole]}).`, 'info');
+                        pushToast(`Вы вошли как ${displayName} (${ROLE_LABELS[u.globalRole]}).`, 'info');
                       }}
                     >
                       <span>
-                        {u.name} ({u.email})
+                        {displayName} ({u.email})
                       </span>
                       <span className="mono" style={{ fontSize: 11 }}>
                         {ROLE_LABELS[u.globalRole]}
                       </span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             ) : (
