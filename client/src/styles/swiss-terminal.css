@@ -1089,13 +1089,13 @@ textarea:focus-visible {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   container-type: inline-size;
-  padding: 16px clamp(14px, 3cqi, 32px) 18px;
+  padding: 16px clamp(14px, 3cqi, 32px) 24px;
   background: var(--bg-chat);
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .nx-msg-row {
@@ -1223,29 +1223,28 @@ textarea:focus-visible {
 
 .nx-msg-footer {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   margin-top: 5px;
   font-family: var(--font-mono);
   font-size: 10.5px;
 }
 
-.nx-msg-footer-meta {
+.nx-msg-footer-right {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin-left: auto;
   flex: none;
-  line-height: 1.2;
 }
 
 .nx-msg-meta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  opacity: 0.68;
+  opacity: 0.7;
 }
 
 .nx-msg-act-btn {
@@ -1264,86 +1263,6 @@ textarea:focus-visible {
 .nx-msg-act-btn:hover {
   background: var(--bg-soft);
   color: var(--ink);
-}
-
-.nx-msg-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-top: 3px;
-  padding: 2px 4px;
-  border-radius: 999px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
-  opacity: 0;
-  transition: opacity 120ms ease;
-  flex: none;
-}
-
-@media (hover: hover) and (min-width: 641px) {
-  .nx-msg-row {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .nx-msg-row.out {
-    flex-direction: row-reverse;
-    align-items: center;
-  }
-
-  .nx-msg-row.sys {
-    justify-content: center;
-  }
-
-  .nx-msg-actions {
-    position: relative;
-    margin-top: 0;
-    z-index: 6;
-    pointer-events: none;
-  }
-
-  .nx-msg-row:hover .nx-msg-actions,
-  .nx-msg-row:focus-within .nx-msg-actions,
-  .nx-msg-actions[data-reactions-open='true'] {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .nx-msg-row:hover,
-  .nx-msg-row:focus-within {
-    z-index: 10;
-  }
-
-  .nx-msg-act-label {
-    display: none;
-  }
-
-  .nx-msg-act-btn {
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    justify-content: center;
-    border: none;
-    border-radius: 50%;
-    background: transparent;
-  }
-
-  .nx-msg-act-btn:hover {
-    background: var(--bg-soft);
-    color: var(--ink);
-  }
-
-  .nx-msg-act-btn.is-danger:hover {
-    color: var(--signal-red, #ef4444);
-    background: color-mix(in srgb, var(--signal-red, #ef4444) 12%, transparent);
-  }
-}
-
-.nx-msg-row:hover .nx-msg-actions,
-.nx-msg-row:focus-within .nx-msg-actions {
-  opacity: 1;
 }
 
 .nx-media-img {
@@ -2150,6 +2069,11 @@ textarea:focus-visible {
 
   .nx-shell.mobile-open .nx-main {
     display: flex;
+    animation: nxMobileViewIn 220ms var(--ease-swiss) both;
+  }
+
+  .nx-shell:not(.mobile-open) .nx-sidebar {
+    animation: nxMobileListIn 200ms var(--ease-swiss) both;
   }
 
   .nx-shell.mobile-in-chat .nx-mobile-tabbar {
@@ -4077,4 +4001,365 @@ textarea:focus-visible {
   font-size: 14px;
   font-weight: 600;
   word-break: break-word;
+}
+
+/* ============================================================================
+   MESSAGE CONTEXT MENU (Right-click on PC / Long-press on Mobile)
+   ============================================================================ */
+.nx-bubble[data-context-open='true'] {
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-md);
+}
+
+.nx-ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: transparent;
+}
+
+.nx-ctx-menu {
+  position: fixed;
+  min-width: 218px;
+  max-width: min(272px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-lg);
+  animation: nxCtxPopIn 170ms cubic-bezier(0.2, 0, 0, 1) both;
+  user-select: none;
+}
+
+.nx-ctx-reactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 2px 3px 4px;
+}
+
+.nx-ctx-react-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font-size: 17px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms ease;
+}
+
+.nx-ctx-react-btn:hover {
+  background: var(--bg-soft);
+  transform: scale(1.2) translateY(-1px);
+}
+
+.nx-ctx-react-btn:active {
+  transform: scale(0.92);
+}
+
+.nx-ctx-react-btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.nx-ctx-react-more {
+  color: var(--ink-secondary);
+}
+
+.nx-ctx-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.nx-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nx-ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), color 120ms ease;
+}
+
+.nx-ctx-item:hover {
+  background: var(--bg-soft);
+}
+
+.nx-ctx-item:active {
+  transform: scale(0.98);
+  background: var(--bg-hover);
+}
+
+.nx-ctx-item.danger {
+  color: var(--signal-red);
+}
+
+.nx-ctx-item.danger:hover {
+  background: var(--signal-red-bg);
+}
+
+/* ============================================================================
+   GLOBAL UI SMOOTHNESS, TACTILE MICRO-INTERACTIONS & THEME CROSSFADE (60/120 FPS)
+   ============================================================================ */
+:root[data-theme-transition='true'],
+:root[data-theme-transition='true'] .nx-sidebar,
+:root[data-theme-transition='true'] .nx-main,
+:root[data-theme-transition='true'] .nx-messages,
+:root[data-theme-transition='true'] .nx-chat-header,
+:root[data-theme-transition='true'] .nx-composer,
+:root[data-theme-transition='true'] .nx-bubble,
+:root[data-theme-transition='true'] .nx-conv-item,
+:root[data-theme-transition='true'] .nx-btn,
+:root[data-theme-transition='true'] .nx-dropdown,
+:root[data-theme-transition='true'] .nx-mobile-tabbar {
+  transition:
+    background-color 220ms cubic-bezier(0.2, 0, 0, 1),
+    color 220ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 220ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+
+.nx-btn,
+.nx-menu-item,
+.nx-conv-item,
+.nx-tab,
+.nx-reaction-chip,
+.nx-composer-icon,
+.nx-mobile-tab {
+  touch-action: manipulation;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 160ms ease,
+    transform 130ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.nx-btn:active:not(:disabled),
+.nx-composer-icon:active:not(:disabled),
+.nx-reaction-chip:active,
+.nx-mobile-tab:active {
+  transform: scale(0.95);
+}
+
+.nx-menu-item:active,
+.nx-tab:active {
+  transform: scale(0.985);
+}
+
+.nx-conv-item:active {
+  transform: scale(0.992);
+}
+
+.nx-dropdown {
+  animation: nxMenuDrop 160ms cubic-bezier(0.2, 0, 0, 1) both;
+  transform-origin: top right;
+}
+
+.nx-submenu-reveal {
+  animation: nxSubmenuFade 170ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.nx-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 170ms ease;
+}
+
+.nx-accordion.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.nx-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.nx-modal-backdrop {
+  animation: nxFadeIn 160ms ease both;
+}
+
+.nx-modal {
+  animation: nxModalPop 210ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.nx-media-viewer-backdrop {
+  animation: nxFadeIn 180ms ease both;
+}
+
+.nx-media-viewer-img,
+.nx-media-viewer-video,
+.nx-media-viewer-doc {
+  animation: nxModalPop 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.nx-msg-row {
+  animation: nxMsgEnter 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.nx-reaction-chip {
+  animation: nxChipPop 190ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.nx-messages,
+.nx-conv-list {
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+}
+
+@keyframes nxCtxPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes nxMenuDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nxSubmenuFade {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes nxFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes nxModalPop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nxMsgEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes nxChipPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  70% {
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes nxMobileViewIn {
+  from {
+    opacity: 0.72;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes nxMobileListIn {
+  from {
+    opacity: 0.8;
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-ctx-menu,
+  .nx-dropdown,
+  .nx-submenu-reveal,
+  .nx-modal-backdrop,
+  .nx-modal,
+  .nx-media-viewer-backdrop,
+  .nx-media-viewer-img,
+  .nx-media-viewer-video,
+  .nx-media-viewer-doc,
+  .nx-msg-row,
+  .nx-reaction-chip,
+  .nx-shell.mobile-open .nx-main,
+  .nx-shell:not(.mobile-open) .nx-sidebar {
+    animation: none !important;
+  }
+
+  .nx-accordion,
+  .nx-btn,
+  .nx-menu-item,
+  .nx-conv-item,
+  .nx-tab,
+  .nx-reaction-chip,
+  .nx-ctx-item,
+  .nx-ctx-react-btn {
+    transition-duration: 1ms !important;
+    transform: none !important;
+  }
+
+  .nx-messages,
+  .nx-conv-list {
+    scroll-behavior: auto;
+  }
 }
