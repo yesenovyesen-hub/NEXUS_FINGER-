@@ -141,6 +141,13 @@ function formatMessagePreviewText(msg: Message): string {
   return msg.text;
 }
 
+function upsertMessage(list: Message[], incoming: Message): Message[] {
+  if (list.some((m) => m.id === incoming.id)) {
+    return list.map((m) => (m.id === incoming.id ? { ...m, ...incoming } : m));
+  }
+  return [...list, incoming];
+}
+
 function nowLocalTimeLabel(): string {
   return new Date().toTimeString().slice(0, 5);
 }
@@ -826,7 +833,7 @@ export function App() {
           if (targetConvId === currentActiveConvId) {
             setMessages((prev) => {
               if (prev.some((m) => m.id === normalizedMsg.id)) {
-                return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
+                return upsertMessage(prev, normalizedMsg);
               }
               // If an optimistic temp message is in flight in this tab, HTTP response will reconcile it cleanly
               if (pendingTempIdsRef.current.size > 0) return prev;
@@ -857,12 +864,7 @@ export function App() {
 
         // Foreign message from another participant: append directly in 0ms without GET /messages!
         if (targetConvId === currentActiveConvId) {
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === normalizedMsg.id)) {
-              return prev.map((m) => (m.id === normalizedMsg.id ? { ...m, ...normalizedMsg } : m));
-            }
-            return [...prev, normalizedMsg];
-          });
+          setMessages((prev) => upsertMessage(prev, normalizedMsg));
           if (isOpenAndVisible) {
             void api.markConversationRead(targetConvId).catch(() => {});
           }
@@ -1302,7 +1304,7 @@ export function App() {
           text: i === 0 ? trimmedCaption : '',
           attachmentId: uploaded[i].id,
         });
-        setMessages((prev) => [...prev, res.message]);
+        setMessages((prev) => upsertMessage(prev, res.message));
         setConversations((prev) => prev.map((c) => (c.id === conversationId ? { ...c, ...res.conversation } : c)));
       }
       if (trimmedCaption && trimmedCaption === draft.trim()) {
@@ -1335,7 +1337,7 @@ export function App() {
         attachmentId: uploaded.attachment.id,
         replyToMessageId: replyToMsg?.id ?? null,
       });
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => upsertMessage(prev, res.message));
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
       setReplyToMsg(null);
     } finally {
@@ -1559,10 +1561,7 @@ export function App() {
             attachmentId: pendingAttachments[i].id,
             replyToMessageId: i === 0 ? replyToMsg?.id ?? null : null,
           });
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === res.message.id)) return prev;
-            return [...prev, res.message];
-          });
+          setMessages((prev) => upsertMessage(prev, res.message));
           setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
         }
       }
@@ -1581,16 +1580,22 @@ export function App() {
     }
   };
 
+  const sendingStickerRef = useRef(false);
+
   const handleSendSticker = async (sticker: Sticker) => {
-    if (!activeConv || activeConv.status === 'done') return;
+    if (!activeConv || activeConv.status === 'done' || sendingStickerRef.current) return;
+    sendingStickerRef.current = true;
+    const convId = activeConv.id;
     try {
-      const res = await api.sendMessage(activeConv.id, { stickerId: sticker.id });
-      setMessages((prev) => [...prev, res.message]);
-      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
+      const res = await api.sendMessage(convId, { stickerId: sticker.id });
+      setMessages((prev) => upsertMessage(prev, res.message));
+      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, ...res.conversation } : c)));
       setOpenPop(null);
       void loadStickers();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Не удалось отправить стикер.', 'error');
+    } finally {
+      sendingStickerRef.current = false;
     }
   };
 
@@ -1599,7 +1604,7 @@ export function App() {
     try {
       const res = await api.completeConversation(activeConv.id);
       setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => upsertMessage(prev, res.message));
       setDraft('');
       setPendingAttachments([]);
       setOpenPop(null);
@@ -3497,7 +3502,7 @@ export function App() {
           onClose={() => setModal(null)}
           onSubmit={async (v) => {
             const res = await api.recordIncoming(activeConv.id, v.text);
-            setMessages((prev) => [...prev, res.message]);
+            setMessages((prev) => upsertMessage(prev, res.message));
             setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? { ...c, ...res.conversation } : c)));
             if (res.reopened) pushToast('Диалог автоматически открыт после нового входящего сообщения.', 'info');
           }}
