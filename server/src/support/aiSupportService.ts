@@ -227,7 +227,7 @@ export class AiSupportService {
 
     const callModel = async (
       modelName: string,
-      disableThinking = true
+      disableThinking = false
     ): Promise<{ status: number; decision: GeminiDecision | null; errorDetail?: string }> => {
       const cleanModel = modelName.replace(/^models\//, '');
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -284,7 +284,7 @@ export class AiSupportService {
       }
     };
 
-    const primary = await callModel(this.geminiModel, true);
+    const primary = await callModel(this.geminiModel, false);
     if (primary.decision) return primary.decision;
 
     // On 404 or timeout, auto-discover an available fast Flash model from /v1beta/models
@@ -296,7 +296,7 @@ export class AiSupportService {
       );
       const discovered = await this.discoverAvailableFlashModel(this.geminiModel);
       if (discovered && discovered !== this.geminiModel) {
-        const retry = await callModel(discovered, true);
+        const retry = await callModel(discovered, false);
         if (retry.decision) return retry.decision;
         console.warn(
           `[NEXUS AI SUPPORT] Discovered model "${discovered}" failed (status=${retry.status}${
