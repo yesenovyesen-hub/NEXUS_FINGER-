@@ -46,6 +46,8 @@ import { UserAvatar } from './components/UserAvatar';
 import { UserDirectoryModal } from './components/UserDirectoryModal';
 import { VideoNotePlayer } from './components/VideoNotePlayer';
 import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
+import { MediaViewerModal } from './components/MediaViewerModal';
+import { isCircleAttachment, normalizeConversationPreview, resolveMessageVideoNote } from './utils/circleMedia';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -128,13 +130,12 @@ function getSenderToneIndex(key: string): number {
 
 function formatMessagePreviewText(msg: Message): string {
   if (msg.deletedAt) return 'Сообщение удалено';
-  if (msg.videoNote) return 'Видеокружок';
+  if (msg.videoNote || isCircleAttachment(msg.attachment)) return 'Видеокружок';
   if (msg.voice) return 'Голосовое сообщение';
   if (msg.stickerUrl) return 'Стикер';
   if (msg.attachment?.kind === 'video') return 'Видео';
   if (msg.attachment?.kind === 'image') return 'Фото';
   if (msg.attachment?.kind === 'document') {
-    if (/^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(msg.attachment.fileName)) return 'Видеокружок';
     return `Файл: ${msg.attachment.fileName}`;
   }
   return msg.text;
@@ -230,6 +231,7 @@ export function App() {
   const [fullReactionId, setFullReactionId] = useState<string | null>(null);
   const [reactionDetailsId, setReactionDetailsId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [viewerMedia, setViewerMedia] = useState<MediaAttachment | null>(null);
   const [desktopDock, setDesktopDock] = useState(() => window.matchMedia?.('(min-width: 1000px)').matches ?? false);
   const reactionRequests = useRef(new Set<string>());
   const messagePointer = useRef<string | null>(null);
@@ -2077,7 +2079,7 @@ export function App() {
                             {c.lastMessageDirection === 'out' && !c.lastMessageDeleted && c.lastMessagePreview && (
                               <span className="nx-conv-you">Вы: </span>
                             )}
-                            {c.lastMessagePreview || 'Нет сообщений'}
+                            {normalizeConversationPreview(c.lastMessagePreview) || 'Нет сообщений'}
                           </span>
                           {c.unreadCount > 0 ? (
                             <span className="nx-unread-badge">{c.unreadCount}</span>
@@ -2637,16 +2639,12 @@ export function App() {
                     );
                   }
 
-                  const legacyCircleDoc =
-                    !m.videoNote &&
-                    m.attachment?.kind === 'document' &&
-                    /^circle-\d+\.(webm|mp4|mov|mkv)$/i.test(m.attachment.fileName)
-                      ? m.attachment
-                      : null;
+                  const isCircleAtt = isCircleAttachment(m.attachment);
+                  const resolvedVideoNote = resolveMessageVideoNote(m);
                   const isStickerOnly = Boolean(
-                    (m.stickerUrl || m.videoNote || legacyCircleDoc) &&
+                    (m.stickerUrl || resolvedVideoNote) &&
                       !m.text &&
-                      (!m.attachment || Boolean(legacyCircleDoc)) &&
+                      (!m.attachment || isCircleAtt) &&
                       !m.deletedAt
                   );
                   const isDeleted = Boolean(m.deletedAt);
@@ -2727,14 +2725,10 @@ export function App() {
                             </div>
                           )}
 
-                          {(m.videoNote || legacyCircleDoc) && (
+                          {resolvedVideoNote && (
                             <VideoNotePlayer
-                              url={m.videoNote ? m.videoNote.url : legacyCircleDoc!.url}
-                              durationSeconds={
-                                m.videoNote
-                                  ? m.videoNote.durationSeconds
-                                  : Math.max(1, Math.round(legacyCircleDoc!.durationSeconds || 5))
-                              }
+                              url={resolvedVideoNote.url}
+                              durationSeconds={resolvedVideoNote.durationSeconds}
                               sending={m.id.startsWith('temp_')}
                             />
                           )}
@@ -2758,10 +2752,12 @@ export function App() {
                               src={resolveAssetUrl(m.attachment.url)}
                               alt={m.attachment.fileName}
                               className="nx-media-img"
+                              data-no-double-reaction
+                              onClick={() => setViewerMedia(m.attachment!)}
                             />
                           )}
 
-                          {m.attachment?.kind === 'video' && (
+                          {m.attachment?.kind === 'video' && !isCircleAtt && (
                             <VideoMessagePlayer
                               src={m.attachment.url}
                               fileName={m.attachment.fileName}
@@ -2769,7 +2765,7 @@ export function App() {
                             />
                           )}
 
-                          {m.attachment?.kind === 'document' && !legacyCircleDoc && (
+                          {m.attachment?.kind === 'document' && !isCircleAtt && (
                             <div className="nx-doc-card" data-no-double-reaction>
                               <FileText size={18} style={{ flex: 'none' }} />
                               <div style={{ flex: 1, minWidth: 0 }}>
@@ -2889,7 +2885,7 @@ export function App() {
                               <span>Удалить</span>
                             </button>
                           )}
-                          {m.attachment && !legacyCircleDoc && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
+                          {m.attachment && !isCircleAtt && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
                             <a
                               href={resolveDownloadUrl(m.attachment.url)}
                               download={m.attachment.fileName}
@@ -3282,13 +3278,22 @@ export function App() {
             <button type="button" className="nx-btn nx-btn-sm" onClick={() => setModal({ type: 'rename_contact' })}>Переименовать контакт</button>
             {conversationMedia.length > 0 && <div>
               <div className="nx-section-label">Вложения</div>
-              {conversationMedia.map((media, i) => <a className="nx-inspector-media" key={`${media.id}-${i}`} href={resolveDownloadUrl(media.url)} download={media.fileName}>
-                <Download size={13} /> <span>{media.fileName}</span>
-              </a>)}
+              {conversationMedia.map((media, i) => (
+                <button
+                  type="button"
+                  className="nx-inspector-media"
+                  key={`${media.id}-${i}`}
+                  onClick={() => setViewerMedia(media)}
+                >
+                  <FileText size={13} /> <span>{isCircleAttachment(media) ? 'Видеокружок' : media.fileName}</span>
+                </button>
+              ))}
             </div>}
           </div>
         </aside>
       )}
+
+      {viewerMedia && <MediaViewerModal media={viewerMedia} onClose={() => setViewerMedia(null)} />}
 
       {settings && <InteractionDialog title={settings === 'interface' ? 'Управление интерфейсом' : 'Реакции на сообщения'} onClose={() => setSettings(null)}>
         {settings === 'interface'

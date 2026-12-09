@@ -10,20 +10,23 @@ const MAX_VIDEO_NOTE_SECONDS = 60;
 
 function pickSupportedVideoMime(): { mimeType: string; ext: string } {
   if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'video/webm', ext: '.webm' };
+    return { mimeType: 'video/mp4', ext: '.mp4' };
   }
+  // Prefer MP4 (H.264/AAC) first so circles play natively on iOS Safari, Android Chrome, and Desktop browsers.
   const candidates: Array<{ mimeType: string; ext: string }> = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: '.mp4' },
+    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: '.mp4' },
+    { mimeType: 'video/mp4', ext: '.mp4' },
     { mimeType: 'video/webm;codecs=vp8,opus', ext: '.webm' },
     { mimeType: 'video/webm;codecs=vp9,opus', ext: '.webm' },
     { mimeType: 'video/webm', ext: '.webm' },
-    { mimeType: 'video/mp4', ext: '.mp4' },
   ];
   for (const c of candidates) {
     if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c.mimeType)) {
       return c;
     }
   }
-  return { mimeType: '', ext: '.webm' };
+  return { mimeType: '', ext: '.mp4' };
 }
 
 function fmtSec(sec: number): string {
@@ -149,10 +152,12 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({ 
           chunksRef.current = [];
           return;
         }
-        const rawMime = recorder.mimeType || chosen.mimeType || 'video/webm';
+        const rawMime = recorder.mimeType || chosen.mimeType || 'video/mp4';
         const baseMime = rawMime.split(';')[0].trim().toLowerCase();
         const normalizedMime =
-          baseMime === 'video/mp4' || baseMime === 'video/quicktime' ? 'video/mp4' : 'video/webm';
+          baseMime === 'video/mp4' || baseMime === 'video/quicktime' || baseMime.includes('mp4')
+            ? 'video/mp4'
+            : 'video/webm';
         const blob = new Blob(chunksRef.current, { type: normalizedMime });
         chunksRef.current = [];
         if (blob.size < 1024) {
@@ -243,6 +248,8 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({ 
                 autoPlay
                 muted
                 playsInline
+                disablePictureInPicture
+                controlsList="nodownload nofullscreen noremoteplayback"
                 className="nx-vnote-video"
                 style={{ transform: facing === 'user' ? 'scaleX(-1)' : 'none' }}
               />
