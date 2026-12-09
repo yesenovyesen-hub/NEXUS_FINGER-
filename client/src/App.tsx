@@ -10,7 +10,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Copy,
   Download,
   FileText,
   Film,
@@ -31,7 +30,6 @@ import {
   Search,
   Send,
   Smile,
-  Trash2,
   UserCheck,
   Users,
   Video,
@@ -47,9 +45,10 @@ import { UserDirectoryModal } from './components/UserDirectoryModal';
 import { VideoNotePlayer } from './components/VideoNotePlayer';
 import { VideoNoteRecorderModal } from './components/VideoNoteRecorderModal';
 import { MediaViewerModal } from './components/MediaViewerModal';
+import { MessageContextMenu, type MessageContextMenuState } from './components/MessageContextMenu';
 import { isCircleAttachment, normalizeConversationPreview, resolveMessageVideoNote } from './utils/circleMedia';
 import { formatUserDisplayName, formatUserInitials } from './utils/userDisplay';
-import { applyAccentTokensToDom, VALID_THEME_ACCENTS } from './utils/horizonThemes';
+import { applyAccentTokensToDom, triggerThemeCrossfade, VALID_THEME_ACCENTS } from './utils/horizonThemes';
 import { VoiceMessagePlayer } from './components/VoiceMessagePlayer';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 import { AttachmentMenu, type ValidatedAttachmentFile } from './components/AttachmentMenu';
@@ -63,7 +62,7 @@ import { StickerCreatorModal } from './components/StickerCreatorModal';
 import { VideoMessagePlayer } from './components/VideoMessagePlayer';
 import { WhatsAppStickerImportModal } from './components/WhatsAppStickerImportModal';
 import { InterfaceSettings, InteractionDialog, ReactionSettings } from './components/InteractionSettings';
-import { MessageReactionAction, ReactionChips } from './components/MessageReactionControls';
+import { ReactionChips } from './components/MessageReactionControls';
 import { MessageStatusChecks } from './components/MessageStatusChecks';
 import { useWorkspaceLayout } from './components/workspaceLayout';
 import { DEFAULT_INTERFACE, DEFAULT_REACTIONS, isReactionEmoji, type PreferencesPatch } from '../../server/src/interactionPreferences';
@@ -266,9 +265,11 @@ export function App() {
   const [interfacePrefs, setInterfacePrefs] = useState(DEFAULT_INTERFACE);
   const [reactionPrefs, setReactionPrefs] = useState(DEFAULT_REACTIONS);
   const [settings, setSettings] = useState<'interface' | 'reactions' | null>(null);
-  const [quickReactionId, setQuickReactionId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<MessageContextMenuState | null>(null);
   const [fullReactionId, setFullReactionId] = useState<string | null>(null);
   const [reactionDetailsId, setReactionDetailsId] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [viewerMedia, setViewerMedia] = useState<MediaAttachment | null>(null);
   const [desktopDock, setDesktopDock] = useState(() => window.matchMedia?.('(min-width: 1000px)').matches ?? false);
@@ -721,7 +722,7 @@ export function App() {
 
   // Load messages when activeConvId changes
   useEffect(() => {
-    setQuickReactionId(null);
+    setContextMenu(null);
     setFullReactionId(null);
     setReactionDetailsId(null);
     setInspectorOpen(false);
@@ -1169,12 +1170,26 @@ export function App() {
   // Handlers
   // ===========================================================================
   const handleChangeTheme = async (next: ThemePreference) => {
+    triggerThemeCrossfade();
     setTheme(next);
     try {
       await api.updatePreferences({ theme: next });
     } catch {
       // kept in localStorage
     }
+  };
+
+  const handleChangeThemeAccent = (next: ThemeAccent) => {
+    triggerThemeCrossfade();
+    setThemeAccent(next);
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
   };
 
   const savePersonalization = (patch: PreferencesPatch) => {
@@ -1938,7 +1953,7 @@ export function App() {
                 theme={theme}
                 onChangeTheme={handleChangeTheme}
                 themeAccent={themeAccent}
-                onChangeThemeAccent={setThemeAccent}
+                onChangeThemeAccent={handleChangeThemeAccent}
                 onOpenHelp={openHelpPage}
                 onOpenInteraction={setSettings}
                 pushState={demoUsers.length === 0 ? pushState : undefined}
@@ -2314,7 +2329,7 @@ export function App() {
                   setMobileOpen(false);
                   setInspectorOpen(false);
                   setOpenPop(null);
-                  setQuickReactionId(null);
+                  setContextMenu(null);
                 }}
                 aria-label="К списку диалогов"
               >
@@ -2654,7 +2669,7 @@ export function App() {
             )}
 
             {/* Messages Timeline */}
-            <div className="nx-messages">
+            <div className="nx-messages" onScroll={() => { if (contextMenu) setContextMenu(null); }}>
               {(() => {
                 const visibleMessages = messages.filter((message) => message.conversationId === activeConvId);
                 const isGroupChat = Boolean(activeConv.isGroup || activeConv.channelType === 'group');
@@ -2744,10 +2759,50 @@ export function App() {
                           ) : (
                             <div className="nx-group-msg-avatar nx-group-msg-avatar-spacer" aria-hidden="true" />
                           ))}
-                        <div className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''} ${isColleagueOutMsg ? 'nx-bubble-colleague' : ''}`}
-                        onPointerDown={(event) => { messagePointer.current = event.pointerType; }}
-                        onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
-                        onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}>
+                        <div
+                          className={`nx-bubble ${isStickerOnly ? 'sticker-bubble' : ''} ${isColleagueOutMsg ? 'nx-bubble-colleague' : ''}`}
+                          data-context-open={contextMenu?.message.id === m.id ? 'true' : undefined}
+                          onContextMenu={(event) => {
+                            if (isDeleted) return;
+                            event.preventDefault();
+                            clearLongPress();
+                            setContextMenu({ message: m, x: event.clientX, y: event.clientY });
+                          }}
+                          onPointerDown={(event) => {
+                            messagePointer.current = event.pointerType;
+                            if (event.pointerType === 'touch' && !isDeleted) {
+                              clearLongPress();
+                              const sx = event.clientX;
+                              const sy = event.clientY;
+                              longPressOriginRef.current = { x: sx, y: sy };
+                              longPressTimerRef.current = window.setTimeout(() => {
+                                longPressTimerRef.current = null;
+                                if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                                  navigator.vibrate(12);
+                                }
+                                setContextMenu({ message: m, x: sx, y: sy });
+                              }, 420);
+                            }
+                          }}
+                          onPointerMove={(event) => {
+                            const origin = longPressOriginRef.current;
+                            if (!origin) return;
+                            if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 8) {
+                              clearLongPress();
+                            }
+                          }}
+                          onPointerUp={clearLongPress}
+                          onPointerCancel={clearLongPress}
+                          onMouseDown={(event) => { if (event.detail === 2 && canDoubleReact(event.target)) event.preventDefault(); }}
+                          onDoubleClick={(event) => { if (!isDeleted && canDoubleReact(event.target)) void reactToMessage(m, reactionPrefs.defaultEmoji, false); }}
+                          onKeyDown={(event) => {
+                            if (!isDeleted && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+                              event.preventDefault();
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              setContextMenu({ message: m, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                            }
+                          }}
+                        >
                         {showSenderName && (
                           <div className={`nx-msg-sender-name ${isColleagueOutMsg ? 'nx-colleague-sender' : `nx-sender-tone-${getSenderToneIndex(senderKey)}`}`}>
                             {isColleagueOutMsg ? `Сотрудник · ${resolvedSenderName}` : resolvedSenderName}
@@ -2870,95 +2925,6 @@ export function App() {
                       </div>
                     </div>
                     </div>
-
-                    {!isDeleted && (
-                      <>
-                        <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
-                          <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
-                            open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}
-                            onSelect={(emoji) => void reactToMessage(m, emoji)} onMore={() => setFullReactionId(m.id)} />
-                          {!!m.reactions?.length && <button type="button" className="nx-msg-act-btn" aria-label="Кто отреагировал"
-                            title="Кто отреагировал" onClick={() => setReactionDetailsId(m.id)}><Users size={13} /></button>}
-                          <button
-                            type="button"
-                            className="nx-msg-act-btn"
-                            onClick={() => {
-                              setEditingMsg(null);
-                              setReplyToMsg(m);
-                              textareaRef.current?.focus();
-                            }}
-                          >
-                            <Reply size={11} />
-                            <span>Ответить</span>
-                          </button>
-                          {m.senderUserId === user.id && m.text && (
-                            <button
-                              type="button"
-                              className="nx-msg-act-btn"
-                              onClick={() => {
-                                setReplyToMsg(null);
-                                setEditingMsg(m);
-                                setDraft(m.text);
-                                textareaRef.current?.focus();
-                              }}
-                            >
-                              <Pencil size={11} />
-                              <span>Изменить</span>
-                            </button>
-                          )}
-                          {m.text && (
-                            <button
-                              type="button"
-                              className="nx-msg-act-btn"
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(m.text).catch(() => {});
-                                pushToast('Текст скопирован.', 'info');
-                              }}
-                            >
-                              <Copy size={11} />
-                              <span>Копировать</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="nx-msg-act-btn"
-                            onClick={() => void handlePinMessage(m.pinned ? null : m.id)}
-                          >
-                            <Pin size={11} />
-                            <span>{m.pinned ? 'Открепить' : 'Закрепить'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="nx-msg-act-btn"
-                            onClick={() => setModal({ type: 'forward', message: m })}
-                          >
-                            <Forward size={11} />
-                            <span>Переслать</span>
-                          </button>
-                          {(m.senderUserId === user.id || user.globalRole === 'admin') && (
-                            <button
-                              type="button"
-                              className="nx-msg-act-btn"
-                              onClick={() => void handleDeleteMessage(m)}
-                            >
-                              <Trash2 size={11} />
-                              <span>Удалить</span>
-                            </button>
-                          )}
-                          {m.attachment && !isCircleAtt && m.attachment.kind !== 'video' && !m.attachment.url.startsWith('data:') && (
-                            <a
-                              href={resolveDownloadUrl(m.attachment.url)}
-                              download={m.attachment.fileName}
-                              className="nx-msg-act-btn"
-                              style={{ textDecoration: 'none' }}
-                            >
-                              <Download size={11} />
-                              <span>Скачать</span>
-                            </a>
-                          )}
-                        </div>
-                      </>
-                    )}
                   </div>
                   );
                 });
@@ -3354,6 +3320,37 @@ export function App() {
       )}
 
       {viewerMedia && <MediaViewerModal media={viewerMedia} onClose={() => setViewerMedia(null)} />}
+
+      {contextMenu && (
+        <MessageContextMenu
+          state={contextMenu}
+          currentUserId={user.id}
+          isAdmin={user.globalRole === 'admin'}
+          quickReactions={reactionPrefs.quick}
+          onClose={() => setContextMenu(null)}
+          onReact={(msg, emoji) => void reactToMessage(msg, emoji)}
+          onMoreReactions={(msgId) => setFullReactionId(msgId)}
+          onShowReactors={(msgId) => setReactionDetailsId(msgId)}
+          onReply={(msg) => {
+            setEditingMsg(null);
+            setReplyToMsg(msg);
+            textareaRef.current?.focus();
+          }}
+          onEdit={(msg) => {
+            setReplyToMsg(null);
+            setEditingMsg(msg);
+            setDraft(msg.text);
+            textareaRef.current?.focus();
+          }}
+          onCopy={(txt) => {
+            void navigator.clipboard?.writeText(txt).catch(() => {});
+            pushToast('Текст скопирован.', 'info');
+          }}
+          onTogglePin={(msg) => void handlePinMessage(msg.pinned ? null : msg.id)}
+          onForward={(msg) => setModal({ type: 'forward', message: msg })}
+          onDelete={(msg) => void handleDeleteMessage(msg)}
+        />
+      )}
 
       {settings && <InteractionDialog title={settings === 'interface' ? 'Управление интерфейсом' : 'Реакции на сообщения'} onClose={() => setSettings(null)}>
         {settings === 'interface'

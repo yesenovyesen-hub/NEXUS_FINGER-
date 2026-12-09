@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { buildAccentTokens, contrastRatio, THEME_ACCENT_PRESETS } from './horizonThemes';
 
-describe('curated dual-mode web themes (tweakcn / Catppuccin / Rose Pine / Nord)', () => {
-  it('exposes Standard plus 8 curated color themes', () => {
-    const colorPresets = THEME_ACCENT_PRESETS.filter((p) => p.value !== 'default');
-    expect(colorPresets).toHaveLength(8);
+describe('curated dual-mode web themes (Rosé Pine, Sunset, Nord Slate)', () => {
+  it('exposes Standard plus exactly 3 refined color themes (Rosé Pine, Sunset, Nord Slate)', () => {
+    const colorPresets = THEME_ACCENT_PRESETS.filter((p) => p.value !== 'default').map((p) => p.value);
+    expect(colorPresets).toEqual(['rose-pine', 'sunset-horizon', 'clean-slate']);
   });
 
   it('returns null for default monochrome theme', () => {

@@ -103,6 +103,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 
             {themeExpanded && (
               <div
+                className="nx-submenu-reveal"
                 style={{
                   padding: '4px 4px 6px 14px',
                   display: 'flex',
@@ -154,52 +155,51 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                       </span>
                     </button>
 
-                    {accentsExpanded && (
-                      <div
-                        style={{
-                          padding: '4px 2px 4px 10px',
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                          gap: 3,
-                          borderLeft: '2px solid var(--border)',
-                          marginLeft: 10,
-                        }}
-                      >
-                        {THEME_ACCENT_PRESETS.map((acc) => (
-                          <button
-                            key={acc.value}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={themeAccent === acc.value}
-                            className="nx-menu-item"
-                            style={{
-                              padding: '5px 7px',
-                              fontSize: 12,
-                              gridColumn: acc.value === 'default' ? '1 / -1' : undefined,
-                            }}
-                            onClick={() => {
-                              onChangeThemeAccent(acc.value);
-                            }}
-                          >
-                            <span className="nx-menu-item-left" style={{ gap: 6, minWidth: 0 }}>
-                              <span
-                                aria-hidden="true"
-                                style={{
-                                  width: 12,
-                                  height: 12,
-                                  borderRadius: '50%',
-                                  background: acc.swatch,
-                                  border: '1px solid var(--border-strong)',
-                                  flex: 'none',
-                                }}
-                              />
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc.label}</span>
-                            </span>
-                            {themeAccent === acc.value && <Check size={12} style={{ flex: 'none' }} />}
-                          </button>
-                        ))}
+                    <div className={`nx-accordion ${accentsExpanded ? 'open' : ''}`}>
+                      <div className="nx-accordion-inner">
+                        <div
+                          style={{
+                            padding: '4px 2px 4px 10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                            borderLeft: '2px solid var(--border)',
+                            marginLeft: 10,
+                          }}
+                        >
+                          {THEME_ACCENT_PRESETS.map((acc) => (
+                            <button
+                              key={acc.value}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={themeAccent === acc.value}
+                              tabIndex={accentsExpanded ? 0 : -1}
+                              className="nx-menu-item"
+                              style={{ padding: '6px 8px', fontSize: 12.5 }}
+                              onClick={() => {
+                                onChangeThemeAccent(acc.value);
+                              }}
+                            >
+                              <span className="nx-menu-item-left" style={{ gap: 8 }}>
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    width: 14,
+                                    height: 14,
+                                    borderRadius: '50%',
+                                    background: acc.swatch,
+                                    border: '1px solid var(--border-strong)',
+                                    flex: 'none',
+                                  }}
+                                />
+                                <span>{acc.label}</span>
+                              </span>
+                              {themeAccent === acc.value && <Check size={13} style={{ flex: 'none' }} />}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    )}
+                    </div>
                   </>
                 )}
               </div>
