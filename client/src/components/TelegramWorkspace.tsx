@@ -46,7 +46,12 @@ export const TelegramWorkspace: React.FC = () => {
   const [loadingStatus, setLoadingStatus] = useState(true);
 
   // Auth wizard state
+  const [authMode, setAuthMode] = useState<'qr' | 'phone'>('qr');
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrNeedsPassword, setQrNeedsPassword] = useState(false);
+  const [qrPassword, setQrPassword] = useState('');
   const [authStep, setAuthStep] = useState<'phone' | 'code' | 'password'>('phone');
+  const [deliveryHint, setDeliveryHint] = useState<string | null>(null);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
@@ -110,6 +115,79 @@ export const TelegramWorkspace: React.FC = () => {
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  const startQrFlow = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    setQrNeedsPassword(false);
+    try {
+      const res = await api.startTelegramQr();
+      setQrDataUrl(res.qrDataUrl);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Не удалось создать QR-код.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  // Auto-generate QR when user is on QR tab and not connected
+  useEffect(() => {
+    if (!loadingStatus && status?.apiConfigured && !status.connected && authMode === 'qr' && !qrDataUrl && !authBusy) {
+      void startQrFlow();
+    }
+  }, [loadingStatus, status?.apiConfigured, status?.connected, authMode, qrDataUrl, authBusy, startQrFlow]);
+
+  // Poll QR login status every 2.5s until scanned
+  useEffect(() => {
+    if (!status?.apiConfigured || status.connected || authMode !== 'qr' || !qrDataUrl || qrNeedsPassword) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      try {
+        const res = await api.pollTelegramQr();
+        if (!active) return;
+        if (res.status === 'connected') {
+          setStatus({ apiConfigured: true, connected: true, account: res.account || null });
+          setQrDataUrl(null);
+          setQrNeedsPassword(false);
+          setQrPassword('');
+        } else if (res.status === 'password_required') {
+          setQrNeedsPassword(true);
+          setAuthError('QR-код принят! Введите ваш облачный пароль Telegram (2FA).');
+        } else if (res.status === 'pending' && res.qrDataUrl) {
+          setQrDataUrl(res.qrDataUrl);
+        } else if (res.status === 'expired') {
+          void startQrFlow();
+        }
+      } catch {
+        // transient poll error ignored
+      }
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [status?.apiConfigured, status?.connected, authMode, qrDataUrl, qrNeedsPassword, startQrFlow]);
+
+  const handleQrPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qrPassword.trim() || authBusy) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await api.pollTelegramQr(qrPassword.trim());
+      if (res.status === 'connected') {
+        setStatus({ apiConfigured: true, connected: true, account: res.account || null });
+        setQrDataUrl(null);
+        setQrNeedsPassword(false);
+        setQrPassword('');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Неверный облачный пароль (2FA).');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (status?.connected) {
@@ -188,7 +266,8 @@ export const TelegramWorkspace: React.FC = () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await api.sendTelegramCode(phone.trim());
+      const res = await api.sendTelegramCode(phone.trim());
+      setDeliveryHint(res.deliveryHint || null);
       setAuthStep('code');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Не удалось отправить код.');
@@ -317,13 +396,83 @@ export const TelegramWorkspace: React.FC = () => {
             </span>
           </div>
 
+          <div className="nx-tg-filters" style={{ padding: 0, borderBottom: 'none' }} role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'qr'}
+              className={`nx-tg-filter-btn ${authMode === 'qr' ? 'active' : ''}`}
+              onClick={() => {
+                setAuthMode('qr');
+                setAuthError(null);
+              }}
+            >
+              По QR-коду (быстро)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'phone'}
+              className={`nx-tg-filter-btn ${authMode === 'phone' ? 'active' : ''}`}
+              onClick={() => {
+                setAuthMode('phone');
+                setAuthError(null);
+              }}
+            >
+              По номеру телефона
+            </button>
+          </div>
+
           {authError && (
             <div className="nx-support-error" style={{ margin: 0 }} role="alert">
               {authError}
             </div>
           )}
 
-          {authStep === 'phone' ? (
+          {authMode === 'qr' ? (
+            qrNeedsPassword ? (
+              <form className="nx-tg-auth-form" onSubmit={handleQrPasswordSubmit}>
+                <label className="nx-tg-label">
+                  <span className="mono">ОБЛАЧНЫЙ ПАРОЛЬ TELEGRAM (2FA)</span>
+                  <div className="nx-tg-input-wrap">
+                    <KeyRound size={14} />
+                    <input
+                      type="password"
+                      placeholder="Введите пароль 2FA"
+                      value={qrPassword}
+                      onChange={(e) => setQrPassword(e.target.value)}
+                      disabled={authBusy}
+                      required
+                    />
+                  </div>
+                </label>
+                <button type="submit" className="nx-btn nx-btn-primary" disabled={authBusy || !qrPassword.trim()}>
+                  {authBusy ? 'Проверяем...' : 'Завершить вход'}
+                </button>
+              </form>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="QR-код входа в Telegram"
+                    style={{ width: 220, height: 220, borderRadius: 12, border: '1px solid var(--border)', background: '#fff' }}
+                  />
+                ) : (
+                  <div className="nx-tg-empty mono">Генерация QR-кода...</div>
+                )}
+                <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.55, color: 'var(--ink-secondary)' }}>
+                  <li>Откройте <b>Telegram</b> на телефоне</li>
+                  <li>Зайдите в <b>Настройки → Устройства → Подключить устройство</b></li>
+                  <li>Наведите камеру на QR-код выше — вход произойдёт автоматически за 2 секунды</li>
+                </ol>
+                <button type="button" className="nx-btn nx-btn-sm" onClick={() => void startQrFlow()} disabled={authBusy}>
+                  <RefreshCw size={12} />
+                  <span>Обновить QR-код</span>
+                </button>
+              </div>
+            )
+          ) : authStep === 'phone' ? (
             <form className="nx-tg-auth-form" onSubmit={handleSendCode}>
               <label className="nx-tg-label">
                 <span className="mono">НОМЕР ТЕЛЕФОНА TELEGRAM</span>
@@ -345,6 +494,9 @@ export const TelegramWorkspace: React.FC = () => {
             </form>
           ) : (
             <form className="nx-tg-auth-form" onSubmit={handleVerify}>
+              {deliveryHint && (
+                <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>{deliveryHint}</div>
+              )}
               <label className="nx-tg-label">
                 <span className="mono">КОД ИЗ TELEGRAM ({phone})</span>
                 <div className="nx-tg-input-wrap">

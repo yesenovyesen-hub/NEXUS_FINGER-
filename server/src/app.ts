@@ -3109,6 +3109,26 @@ export function createNexusApp(deps: {
     }
   });
 
+  app.post('/api/telegram/auth/qr/start', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const out = await telegramBridge.startQrAuth(req.user!.id);
+      res.json(out);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
+  app.post('/api/telegram/auth/qr/poll', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({ password: z.string().max(128).optional() });
+    const parsed = schema.safeParse(req.body || {});
+    try {
+      const out = await telegramBridge.pollQrAuth(req.user!.id, parsed.success ? parsed.data.password : undefined);
+      res.json(out);
+    } catch (err) {
+      sendTelegramError(res, err);
+    }
+  });
+
   app.post('/api/telegram/auth/verify', requireAuth, async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       code: z.string().trim().max(16).optional().default(''),

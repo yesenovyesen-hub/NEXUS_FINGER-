@@ -570,9 +570,25 @@ export const api = {
   getTelegramStatus: () => apiRequest<TelegramBridgeStatus>('/api/telegram/status', { cache: 'no-store' }),
 
   sendTelegramCode: (phone: string) =>
-    apiRequest<{ sent: true; phone: string }>('/api/telegram/auth/send-code', {
+    apiRequest<{ sent: true; phone: string; deliveryHint?: string }>('/api/telegram/auth/send-code', {
       method: 'POST',
       body: JSON.stringify({ phone }),
+    }),
+
+  startTelegramQr: () =>
+    apiRequest<{ qrDataUrl: string; expiresAt: string }>('/api/telegram/auth/qr/start', {
+      method: 'POST',
+    }),
+
+  pollTelegramQr: (password?: string) =>
+    apiRequest<{
+      status: 'pending' | 'connected' | 'password_required' | 'expired';
+      qrDataUrl?: string;
+      expiresAt?: string;
+      account?: TelegramBridgeStatus['account'];
+    }>('/api/telegram/auth/qr/poll', {
+      method: 'POST',
+      body: JSON.stringify(password ? { password } : {}),
     }),
 
   verifyTelegramCode: (code: string, password?: string) =>

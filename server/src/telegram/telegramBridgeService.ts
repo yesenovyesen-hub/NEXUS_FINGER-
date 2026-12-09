@@ -3,6 +3,7 @@ import { StringSession } from 'telegram/sessions/index.js';
 import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
 import { computeCheck } from 'telegram/Password.js';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
+import QRCode from 'qrcode';
 import { TelegramSessionStore, type TelegramAccountMeta } from './telegramSessionStore.js';
 
 export type TelegramDialogType = 'user' | 'group' | 'channel' | 'bot';
@@ -50,6 +51,11 @@ interface PendingAuthEntry {
   client: TelegramClient;
   phone: string;
   phoneCodeHash: string;
+  createdAt: number;
+}
+
+interface PendingQrEntry {
+  client: TelegramClient;
   createdAt: number;
 }
 
@@ -195,6 +201,7 @@ function resolveMarkedPeerId(peer: Api.TypePeer | undefined): string | null {
 export class TelegramBridgeService {
   private readonly store: TelegramSessionStore;
   private readonly pendingAuth = new Map<string, PendingAuthEntry>();
+  private readonly pendingQr = new Map<string, PendingQrEntry>();
   private readonly clients = new Map<string, ActiveClientEntry>();
   private readonly listeners = new Map<string, Set<(msg: TelegramChatMessage) => void>>();
   private readonly mediaCache = new Map<string, CachedBinary>();
@@ -223,6 +230,9 @@ export class TelegramBridgeService {
     return new TelegramClient(new StringSession(sessionString), creds.apiId, creds.apiHash, {
       connectionRetries: 3,
       useWSS: false,
+      deviceModel: 'NEXUS Desktop',
+      systemVersion: 'Windows 11',
+      appVersion: '2.0.0',
       baseLogger: new Logger(LogLevel.NONE),
     });
   }
@@ -308,7 +318,7 @@ export class TelegramBridgeService {
     };
   }
 
-  async startAuth(userId: string, rawPhone: string): Promise<{ sent: true; phone: string }> {
+  async startAuth(userId: string, rawPhone: string): Promise<{ sent: true; phone: string; deliveryHint: string }> {
     const creds = this.getApiCredentials();
     if (!creds) {
       throw Object.assign(new Error('TELEGRAM_API_ID и TELEGRAM_API_HASH не настроены на сервере.'), { status: 503 });
@@ -342,6 +352,16 @@ export class TelegramBridgeService {
         throw new Error('Telegram не вернул phoneCodeHash.');
       }
 
+      const typeName = 'type' in result && result.type ? result.type.className : '';
+      let deliveryHint = 'Код отправлен в служебный чат Telegram (внутри приложения). Если не пришёл — войдите по QR-коду!';
+      if (/SentCodeTypeSms/i.test(typeName)) {
+        deliveryHint = 'Код отправлен по SMS на ваш номер.';
+      } else if (/SentCodeTypeEmail/i.test(typeName)) {
+        deliveryHint = 'Код отправлен на привязанный email.';
+      } else if (/SentCodeTypeCall/i.test(typeName)) {
+        deliveryHint = 'Telegram позвонит на ваш номер для подтверждения.';
+      }
+
       this.pendingAuth.set(userId, {
         client,
         phone,
@@ -349,9 +369,177 @@ export class TelegramBridgeService {
         createdAt: Date.now(),
       });
 
-      return { sent: true, phone };
+      return { sent: true, phone, deliveryHint };
     } catch (err) {
       void client.disconnect().catch(() => {});
+      const norm = normalizeTelegramError(err);
+      throw Object.assign(new Error(norm.message), { status: norm.status, code: norm.code });
+    }
+  }
+
+  private async finalizeAuthorizedClient(
+    userId: string,
+    client: TelegramClient,
+    fallbackPhone?: string
+  ): Promise<TelegramAccountMeta> {
+    const me = (await client.getMe()) as Api.User;
+    const meta = getEntityDisplayName(me);
+    const account: TelegramAccountMeta = {
+      id: String(me.id),
+      name: meta.title,
+      username: meta.username,
+      phone: me.phone ? `+${me.phone.replace(/^\+/, '')}` : fallbackPhone || null,
+    };
+    const savedSession = (client.session as StringSession).save();
+    const sessionString = typeof savedSession === 'string' ? savedSession : '';
+
+    await this.store.save({
+      userId,
+      sessionString,
+      account,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const existing = this.clients.get(userId);
+    if (existing && existing.client !== client) {
+      void existing.client.disconnect().catch(() => {});
+    }
+    this.attachRealtimeHandler(userId, client);
+    this.clients.set(userId, { client, account, lastUsedAt: Date.now() });
+    return account;
+  }
+
+  private async buildQrDataUrl(tokenBuf: Buffer): Promise<string> {
+    const b64url = tokenBuf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    const loginUrl = `tg://login?token=${b64url}`;
+    return QRCode.toDataURL(loginUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#0b0c0e', light: '#ffffff' },
+    });
+  }
+
+  async startQrAuth(userId: string): Promise<{ qrDataUrl: string; expiresAt: string }> {
+    const creds = this.getApiCredentials();
+    if (!creds) {
+      throw Object.assign(new Error('TELEGRAM_API_ID и TELEGRAM_API_HASH не настроены на сервере.'), { status: 503 });
+    }
+
+    const old = this.pendingQr.get(userId);
+    if (old) {
+      this.pendingQr.delete(userId);
+      void old.client.disconnect().catch(() => {});
+    }
+
+    const client = this.createClient('');
+    try {
+      await client.connect();
+      const res = await client.invoke(
+        new Api.auth.ExportLoginToken({
+          apiId: creds.apiId,
+          apiHash: creds.apiHash,
+          exceptIds: [],
+        })
+      );
+
+      if (res instanceof Api.auth.LoginToken) {
+        const qrDataUrl = await this.buildQrDataUrl(Buffer.from(res.token));
+        this.pendingQr.set(userId, { client, createdAt: Date.now() });
+        return {
+          qrDataUrl,
+          expiresAt: new Date(res.expires * 1000).toISOString(),
+        };
+      }
+
+      throw new Error('Неожиданный ответ Telegram при генерации QR-кода.');
+    } catch (err) {
+      void client.disconnect().catch(() => {});
+      const norm = normalizeTelegramError(err);
+      throw Object.assign(new Error(norm.message), { status: norm.status, code: norm.code });
+    }
+  }
+
+  async pollQrAuth(
+    userId: string,
+    password?: string
+  ): Promise<{
+    status: 'pending' | 'connected' | 'password_required' | 'expired';
+    qrDataUrl?: string;
+    expiresAt?: string;
+    account?: TelegramAccountMeta;
+  }> {
+    const creds = this.getApiCredentials();
+    if (!creds) {
+      throw Object.assign(new Error('TELEGRAM_API_ID и TELEGRAM_API_HASH не настроены на сервере.'), { status: 503 });
+    }
+
+    const pending = this.pendingQr.get(userId);
+    if (!pending || Date.now() - pending.createdAt > 5 * 60_000) {
+      if (pending) {
+        this.pendingQr.delete(userId);
+        void pending.client.disconnect().catch(() => {});
+      }
+      return { status: 'expired' };
+    }
+
+    const { client } = pending;
+    try {
+      if (password && password.trim()) {
+        const pwdInfo = await client.invoke(new Api.account.GetPassword());
+        const srp = await computeCheck(pwdInfo, password.trim());
+        await client.invoke(new Api.auth.CheckPassword({ password: srp }));
+        this.pendingQr.delete(userId);
+        const account = await this.finalizeAuthorizedClient(userId, client);
+        return { status: 'connected', account };
+      }
+
+      let res: Api.auth.TypeLoginToken;
+      try {
+        res = await client.invoke(
+          new Api.auth.ExportLoginToken({
+            apiId: creds.apiId,
+            apiHash: creds.apiHash,
+            exceptIds: [],
+          })
+        );
+      } catch (e) {
+        const norm = normalizeTelegramError(e);
+        if (norm.code === 'SESSION_PASSWORD_NEEDED') {
+          return { status: 'password_required' };
+        }
+        throw e;
+      }
+
+      if (res instanceof Api.auth.LoginTokenMigrateTo) {
+        await client._switchDC(res.dcId);
+        try {
+          res = await client.invoke(new Api.auth.ImportLoginToken({ token: res.token }));
+        } catch (e) {
+          const norm = normalizeTelegramError(e);
+          if (norm.code === 'SESSION_PASSWORD_NEEDED') {
+            return { status: 'password_required' };
+          }
+          throw e;
+        }
+      }
+
+      if (res instanceof Api.auth.LoginTokenSuccess) {
+        this.pendingQr.delete(userId);
+        const account = await this.finalizeAuthorizedClient(userId, client);
+        return { status: 'connected', account };
+      }
+
+      if (res instanceof Api.auth.LoginToken) {
+        const qrDataUrl = await this.buildQrDataUrl(Buffer.from(res.token));
+        return {
+          status: 'pending',
+          qrDataUrl,
+          expiresAt: new Date(res.expires * 1000).toISOString(),
+        };
+      }
+
+      return { status: 'pending' };
+    } catch (err) {
       const norm = normalizeTelegramError(err);
       throw Object.assign(new Error(norm.message), { status: norm.status, code: norm.code });
     }
@@ -362,6 +550,11 @@ export class TelegramBridgeService {
     rawCode: string,
     password?: string
   ): Promise<{ connected: boolean; needsPassword?: boolean; account?: TelegramAccountMeta }> {
+    const pendingQr = this.pendingQr.get(userId);
+    if (pendingQr) {
+      this.pendingQr.delete(userId);
+      void pendingQr.client.disconnect().catch(() => {});
+    }
     const pending = this.pendingAuth.get(userId);
     if (!pending || Date.now() - pending.createdAt > 10 * 60_000) {
       this.pendingAuth.delete(userId);
@@ -475,6 +668,11 @@ export class TelegramBridgeService {
   }
 
   async disconnect(userId: string): Promise<void> {
+    const pendingQr = this.pendingQr.get(userId);
+    if (pendingQr) {
+      this.pendingQr.delete(userId);
+      void pendingQr.client.disconnect().catch(() => {});
+    }
     const pending = this.pendingAuth.get(userId);
     if (pending) {
       this.pendingAuth.delete(userId);
@@ -667,6 +865,10 @@ export class TelegramBridgeService {
   }
 
   async dispose(): Promise<void> {
+    for (const [, q] of this.pendingQr) {
+      void q.client.disconnect().catch(() => {});
+    }
+    this.pendingQr.clear();
     for (const [, p] of this.pendingAuth) {
       void p.client.disconnect().catch(() => {});
     }
