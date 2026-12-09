@@ -2695,7 +2695,7 @@ export function App() {
                     <div
                       key={m.id}
                       id={`msg-${m.id}`}
-                      className={`nx-msg-row ${resolvedDirection} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                      className={`nx-msg-row ${resolvedDirection} ${prevSameSender ? 'same-sender' : ''} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
                     >
                       <div className={isIncomingGroupMsg ? 'nx-group-msg-wrap' : 'nx-msg-bubble-slot'}>
                         {isIncomingGroupMsg &&
@@ -2815,23 +2815,31 @@ export function App() {
                       )}
 
                       <div className="nx-msg-footer">
-                        <span className="nx-msg-meta">
-                          {m.pinned && <Pin size={10} />}
-                          {m.editedAt && !isDeleted && <span>изм.</span>}
-                          {resolvedDirection === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
-                          <span>{m.timeLabel}</span>
-                        </span>
-                        {resolvedDirection === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
-                          <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
+                        {!isDeleted && (
+                          <ReactionChips
+                            reactions={m.reactions || []}
+                            currentId={user.id}
+                            names={reactorNames}
+                            onSelect={(emoji) => void reactToMessage(m, emoji)}
+                          />
                         )}
+                        <span className="nx-msg-footer-meta">
+                          <span className="nx-msg-meta">
+                            {m.pinned && <Pin size={10} />}
+                            {m.editedAt && !isDeleted && <span>изм.</span>}
+                            {resolvedDirection === 'out' && m.deliveryStatus === 'local_simulated' && <span>локально</span>}
+                            <span>{m.timeLabel}</span>
+                          </span>
+                          {resolvedDirection === 'out' && !isDeleted && (isPeerChat || m.deliveryStatus) && (
+                            <MessageStatusChecks status={m.deliveryStatus} placement="bubble" />
+                          )}
+                        </span>
                       </div>
                     </div>
                     </div>
 
                     {!isDeleted && (
                       <>
-                        <ReactionChips reactions={m.reactions || []} currentId={user.id} names={reactorNames}
-                          onSelect={(emoji) => void reactToMessage(m, emoji)} />
                         <div className="nx-msg-actions" data-reactions-open={quickReactionId === m.id}>
                           <MessageReactionAction quick={reactionPrefs.quick} own={m.reactions?.find((reaction) => reaction.userId === user.id)?.emoji}
                             open={quickReactionId === m.id} onToggle={(open) => setQuickReactionId(open ? m.id : null)}

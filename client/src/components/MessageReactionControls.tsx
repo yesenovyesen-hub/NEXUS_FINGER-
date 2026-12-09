@@ -11,7 +11,7 @@ export function ReactionChips({ reactions, currentId, names, onSelect }: {
   const groups = new Map<string, string[]>();
   for (const { emoji, userId } of reactions) groups.set(emoji, [...(groups.get(emoji) || []), userId]);
   if (!groups.size) return null;
-  return <div className="nx-reaction-chips" aria-label="Реакции на сообщение">
+  return <div className="nx-reaction-chips" aria-label="Реакции на сообщение" data-no-double-reaction>
     {Array.from(groups, ([emoji, users]) => {
       const own = users.includes(currentId);
       const reactors = users.map((id) => id === currentId ? 'Вы' : names.get(id)).filter(Boolean).join(', ');
